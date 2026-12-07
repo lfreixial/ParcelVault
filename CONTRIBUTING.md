@@ -11,8 +11,9 @@ mise exec -- gofmt -w cmd internal migrations
 mise run check
 gitleaks git --redact --no-banner --log-opts="--all"
 mise run vuln
-docker compose up --build --wait
-docker compose down
+mise run compose-test
 ```
+
+The Compose test uses a temporary project, volume and loopback port. Its Go test checks startup, login, parcel storage and a graceful restart. Regular unit and integration tests cover refresh and logout.
 
 Describe behaviour changes and tests in the pull request. Update the OpenAPI contract and README for API or configuration changes, keep Mermaid diagrams current and record significant design choices in an ADR. Use invented data in examples. The project licence is pending maintainer confirmation.
