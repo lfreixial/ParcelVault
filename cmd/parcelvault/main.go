@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -19,29 +21,61 @@ import (
 	"github.com/lfreixial/ParcelVault/internal/server"
 )
 
+const usage = `Usage:
+  parcelvault                     Start the HTTP server.
+  parcelvault bootstrap USERNAME  Create the first account. The password is read
+                                  from a hidden prompt or the first line of stdin.
+`
+
 func main() {
-	var level slog.LevelVar
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: &level}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, logger, &level, os.Args[1:]); err != nil {
-		logger.Error("application stopped", "reason", err.Error())
-		os.Exit(1)
+	code := cli(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// cli dispatches a command and returns its exit status. Only the server writes
+// structured logs; operator commands print plain messages.
+func cli(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) int {
+	switch {
+	case len(args) == 0:
+		return serve(ctx, stderr)
+	case len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help"):
+		fmt.Fprint(stdout, usage)
+		return 0
+	case len(args) == 2 && args[0] == "bootstrap":
+		err := bootstrap(ctx, args[1], stdin, stderr)
+		switch {
+		case errors.Is(err, errInterrupted):
+			fmt.Fprintln(stderr, "parcelvault: interrupted")
+			return 130
+		case err != nil:
+			fmt.Fprintf(stderr, "parcelvault: %v\n", err)
+			return 1
+		}
+		return 0
+	default:
+		fmt.Fprint(stderr, usage)
+		return 2
 	}
 }
 
-func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar, args []string) error {
+func serve(ctx context.Context, stderr io.Writer) int {
+	var level slog.LevelVar
+	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: &level}))
+	if err := run(ctx, logger, &level); err != nil {
+		logger.Error("application stopped", "reason", err.Error())
+		return 1
+	}
+	return 0
+}
+
+func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
 	level.Set(cfg.LogLevel)
-	if len(args) != 0 {
-		if len(args) == 2 && args[0] == "bootstrap" {
-			return bootstrap(ctx, cfg, args[1], os.Stdin, os.Stderr)
-		}
-		return errors.New("usage: parcelvault [bootstrap USERNAME]")
-	}
 	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return err

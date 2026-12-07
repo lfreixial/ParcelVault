@@ -45,7 +45,7 @@ docker compose run --rm parcelvault bootstrap local-user
 docker compose up parcelvault
 ```
 
-Choose a username of 3–32 characters. Use lowercase ASCII letters, digits, underscores and hyphens, starting with a letter or digit. Choose a password of at least 15 characters and at most 1024 UTF-8 bytes, entered on a single line. The terminal prompt shows the minimum length and hides input for both entries. With redirected stdin, the command reads the password from the first line. Bootstrap is available once per database and refuses databases that already contain a user.
+Choose a username of 3–32 characters. Use lowercase ASCII letters, digits, underscores and hyphens, starting with a letter or digit. Choose a password of at least 15 characters and at most 1024 UTF-8 bytes, entered on a single line. The terminal prompt shows the minimum length and hides input for both entries. With redirected stdin, the command reads the password from the first line. Bootstrap is available once per database and refuses databases that already contain a user. It prints plain error messages to stderr and exits with status 1 on failure, 2 on incorrect usage and 130 when interrupted with Ctrl-C, which restores terminal echo. Run `parcelvault --help` for usage.
 
 ## Authenticate an API client
 
