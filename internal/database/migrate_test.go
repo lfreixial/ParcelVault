@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -22,24 +23,29 @@ func TestSQLiteMigrations(t *testing.T) {
 }
 
 func TestPostgresMigrations(t *testing.T) {
+	checkMigrations(t, openTestPostgresSchema(t), "postgres")
+}
+
+func openTestPostgresSchema(t *testing.T) *sql.DB {
+	t.Helper()
 	admin := openTestPostgres(t)
 	schema := "pv_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := admin.ExecContext(t.Context(), "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if _, err := admin.ExecContext(t.Context(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+	t.Cleanup(func() {
+		if _, err := admin.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	cfg, err := pgx.ParseConfig(os.Getenv("PARCELVAULT_TEST_POSTGRES_DSN"))
 	if err != nil {
 		t.Fatal("invalid test database configuration")
 	}
 	cfg.RuntimeParams["search_path"] = schema
 	db := stdlib.OpenDB(*cfg)
-	defer db.Close()
-	checkMigrations(t, db, "postgres")
+	t.Cleanup(func() { db.Close() })
+	return db
 }
 
 func checkMigrations(t *testing.T, db *sql.DB, driver string) {
@@ -56,7 +62,11 @@ func checkMigrations(t *testing.T, db *sql.DB, driver string) {
 	if _, err := db.ExecContext(ctx, "ALTER TABLE users RENAME TO legacy_users"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(ctx, db, driver); err != nil {
+	p, err := migrationProvider(db, driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	insert := "INSERT INTO users (id, username, password_hash, created_at) VALUES ($1, 'sample', 'test-hash', '2026-01-01T00:00:00Z')"
@@ -66,16 +76,44 @@ func checkMigrations(t *testing.T, db *sql.DB, driver string) {
 	if _, err := db.ExecContext(ctx, insert, "019b76da-a800-7000-8000-000000000002"); err == nil {
 		t.Fatal("duplicate username accepted")
 	}
-	if err := Migrate(ctx, db, driver); err != nil {
+	if _, err := p.UpTo(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
 	var count int
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM users").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("repeat migration: rows %d, error %v", count, err)
+		t.Fatalf("upgrade from version 1: rows %d, error %v", count, err)
 	}
-	p, err := migrationProvider(db, driver)
-	if err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("upgrade did not create an empty sessions table: rows %d, error %v", count, err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO sessions (id, user_id, token_hash, expires_at, last_used_at)
+		VALUES ('019b76da-a800-7000-8000-000000000002', '019b76da-a800-7000-8000-000000000001', $1, 2000000000000000, 1999000000000000)`, make([]byte, 32)); err != nil {
 		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db, driver); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM parcels").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("upgrade did not create an empty parcels table: rows %d, error %v", count, err)
+	}
+	if _, err := p.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "SELECT id FROM parcels"); err == nil {
+		t.Fatal("parcels table survived rollback")
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("parcel migration and rollback did not preserve the session: rows %d, error %v", count, err)
+	}
+	if _, err := p.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "SELECT id FROM sessions"); err == nil {
+		t.Fatal("sessions table survived rollback")
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM users").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("auth rollback did not preserve users: rows %d, error %v", count, err)
 	}
 	if _, err := p.Down(ctx); err != nil {
 		t.Fatal(err)
@@ -86,7 +124,7 @@ func checkMigrations(t *testing.T, db *sql.DB, driver string) {
 	if err := Migrate(ctx, db, driver); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (2, TRUE)"); err != nil {
+	if _, err := db.ExecContext(ctx, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (4, TRUE)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, db, driver); err == nil {

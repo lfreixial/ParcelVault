@@ -11,6 +11,10 @@ run = "docker compose up --build parcelvault"
 [tasks.test]
 run = "go test ./..."
 
+[tasks.compose-test]
+description = "Run the ParcelVault smoke test in a disposable Compose project"
+run = "go test -tags e2e -count=1 -timeout 5m ./e2e"
+
 [tasks.race]
 run = "go test -race ./..."
 
@@ -23,7 +27,7 @@ run = "go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./..."
 
 [tasks.fmt-check]
 run = '''
-files=$(gofmt -l cmd internal migrations) || exit 1
+files=$(gofmt -l cmd internal migrations e2e) || exit 1
 if [ -n "$files" ]; then
     printf '%s\n' "$files"
     exit 1

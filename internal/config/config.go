@@ -79,7 +79,10 @@ func Load() (Config, error) {
 	default:
 		return Config{}, errors.New("database_driver must be sqlite or postgres")
 	}
-	return Config{ListenAddr: addr.String(), LogLevel: level, ShutdownTimeout: timeout, DatabaseDriver: driver, DatabaseSource: source}, nil
+	return Config{
+		ListenAddr: addr.String(), LogLevel: level, ShutdownTimeout: timeout,
+		DatabaseDriver: driver, DatabaseSource: source,
+	}, nil
 }
 
 func readFile(path string, values map[string]string) error {

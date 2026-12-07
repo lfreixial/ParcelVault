@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  title: ParcelVault operational API
-  version: 0.0.2
-  description: Public process probes and application version. Requests have no body.
+  title: ParcelVault API
+  version: 0.0.4
+  description: Process probes, local account authentication and owner-scoped parcel management.
 security: []
 paths:
   /healthz:
@@ -65,15 +65,206 @@ paths:
                 type: object
                 required: [version]
                 properties:
-                  version: {type: string, examples: ['0.0.2']}
+                  version: {type: string, examples: ['0.0.4']}
         '413': {$ref: '#/components/responses/BodyRejected'}
     head:
       operationId: headVersion
       responses:
         '200': {description: Application version is available.}
         '413': {description: The request contained a body.}
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      description: Exchange local account credentials for a new session. The JSON body is limited to 8 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, password]
+              properties:
+                username: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{2,31}$'}
+                password:
+                  type: string
+                  format: password
+                  minLength: 15
+                  maxLength: 1024
+                  pattern: '^[^\r\n]*$'
+                  description: The decoded password is limited to 1024 UTF-8 bytes.
+      responses:
+        '200': {$ref: '#/components/responses/SessionToken'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {$ref: '#/components/responses/BodyRejected'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '429':
+          description: The username has reached its login attempt limit.
+          headers:
+            Retry-After:
+              required: true
+              schema: {type: integer, const: 6}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      description: Revoke the session identified by the access token. Requests have no body.
+      security:
+        - accessToken: []
+      responses:
+        '204': {description: The session has been revoked.}
+        '401':
+          description: The bearer token is missing or invalid, or the session has expired, timed out from inactivity or been revoked.
+          headers:
+            WWW-Authenticate:
+              required: true
+              schema: {type: string, const: 'Bearer realm="parcelvault"'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '413': {$ref: '#/components/responses/BodyRejected'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/parcels:
+    get:
+      operationId: listParcels
+      description: List the signed-in account's parcels by creation time and ID, newest first.
+      security: [{accessToken: []}]
+      parameters:
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - in: query
+          name: cursor
+          schema: {type: string, maxLength: 128}
+          description: Opaque continuation from an earlier list response.
+      responses:
+        '200':
+          description: A page of parcels.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Parcel'}}
+                  next_cursor: {type: string}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/BearerRequired'}
+        '413': {$ref: '#/components/responses/BodyRejected'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: createParcel
+      description: Store a manually entered parcel. The JSON body is limited to 8 KiB.
+      security: [{accessToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ParcelInput'
+                - required: [courier, tracking_number]
+      responses:
+        '201':
+          description: Parcel created.
+          headers:
+            Location:
+              required: true
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Parcel'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/BearerRequired'}
+        '409': {$ref: '#/components/responses/DuplicateParcel'}
+        '413': {$ref: '#/components/responses/BodyRejected'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/parcels/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {$ref: '#/components/schemas/UUIDv7'}
+    get:
+      operationId: getParcel
+      security: [{accessToken: []}]
+      responses:
+        '200': {$ref: '#/components/responses/ParcelResult'}
+        '401': {$ref: '#/components/responses/BearerRequired'}
+        '404': {$ref: '#/components/responses/ParcelNotFound'}
+        '413': {$ref: '#/components/responses/BodyRejected'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    patch:
+      operationId: updateParcel
+      description: Update the supplied fields. The JSON body is limited to 8 KiB.
+      security: [{accessToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ParcelInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ParcelResult'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/BearerRequired'}
+        '404': {$ref: '#/components/responses/ParcelNotFound'}
+        '409': {$ref: '#/components/responses/DuplicateParcel'}
+        '413': {$ref: '#/components/responses/BodyRejected'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: deleteParcel
+      security: [{accessToken: []}]
+      responses:
+        '204': {description: Parcel deleted.}
+        '401': {$ref: '#/components/responses/BearerRequired'}
+        '404': {$ref: '#/components/responses/ParcelNotFound'}
+        '413': {$ref: '#/components/responses/BodyRejected'}
+        '500': {$ref: '#/components/responses/InternalError'}
 components:
+  securitySchemes:
+    accessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
   schemas:
+    UUIDv7:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    Courier:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
+    TrackingNumber:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,127}$'
+    ParcelInput:
+      type: object
+      description: Member names are case-sensitive. The server treats an explicit null like an omitted member.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        courier: {$ref: '#/components/schemas/Courier'}
+        tracking_number: {$ref: '#/components/schemas/TrackingNumber'}
+    Parcel:
+      type: object
+      required: [id, courier, tracking_number, status, created_at, updated_at]
+      properties:
+        id: {$ref: '#/components/schemas/UUIDv7'}
+        courier: {$ref: '#/components/schemas/Courier'}
+        tracking_number: {$ref: '#/components/schemas/TrackingNumber'}
+        status: {type: string, const: unknown}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    OpaqueToken:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
+      description: Opaque, unpadded base64url token. Treat this value as a secret.
     Problem:
       type: object
       description: Unknown routes return 404. Unsupported methods return 405 with an Allow header.
@@ -82,8 +273,70 @@ components:
         title: {type: string}
         status: {type: integer}
   responses:
+    BearerRequired:
+      description: The bearer token is missing or invalid, or the session has expired, timed out from inactivity or been revoked.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema: {type: string, const: 'Bearer realm="parcelvault"'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    ParcelResult:
+      description: The signed-in account's parcel.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Parcel'}
+    ParcelNotFound:
+      description: The parcel ID is invalid or unavailable to the signed-in account.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    DuplicateParcel:
+      description: This account already has a parcel with the same courier and tracking number.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    SessionToken:
+      description: An opaque bearer token valid for a session with a 30-day absolute lifetime and a seven-day idle timeout.
+      headers:
+        Cache-Control:
+          required: true
+          schema: {type: string, const: no-store}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [access_token, token_type, expires_in]
+            properties:
+              access_token: {$ref: '#/components/schemas/OpaqueToken'}
+              token_type: {type: string, const: Bearer}
+              expires_in:
+                type: integer
+                const: 2592000
+                description: Absolute session lifetime in seconds at issuance. The session also ends after seven days without an authenticated request, so clients must handle 401 before this time.
+    InvalidRequest:
+      description: The request contains malformed or invalid input.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    Unauthorized:
+      description: The username or password is invalid.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    UnsupportedMediaType:
+      description: The request must have Content-Type application/json.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    InternalError:
+      description: The service could not complete the request.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
     BodyRejected:
-      description: The request contained a body.
+      description: The endpoint does not accept a body, or the body exceeded the endpoint's size limit.
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}

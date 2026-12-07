@@ -1,4 +1,4 @@
-# ParcelVault v0.0.2
+# ParcelVault v0.0.4
 
 ## Repository architecture
 
@@ -8,8 +8,13 @@ flowchart TD
     Main --> DB[internal/database]
     DB --> SQL[Embedded migrations for SQLite and PostgreSQL]
     Main --> API[internal/api]
+    Main --> Auth[internal/auth]
     Main --> Server[internal/server]
     API --> Version[internal/version]
+    API --> Auth
+    API --> Parcels[internal/parcels]
+    Parcels --> DB
+    Auth --> DB
     Contract[api/openapi.yaml] -. describes .-> API
     Server -->|serves injected handler| API
     Main --> Logger[JSON slog on stderr]
@@ -53,16 +58,82 @@ flowchart LR
 
 The proxy is optional infrastructure supplied by the operator. The application runs as UID and GID 65532 with a read-only root filesystem.
 
-## Initial schema
+## Storage schema
 
 ```mermaid
 erDiagram
+    USERS ||--o{ SESSIONS : owns
+    USERS ||--o{ PARCELS : owns
     USERS {
         uuid id PK
         text username UK
         text password_hash
         timestamp created_at
     }
+    SESSIONS {
+        uuid id PK
+        uuid user_id FK
+        bytes token_hash UK
+        bigint last_used_at
+        bigint expires_at
+        bigint revoked_at
+    }
+    AUTH_BOOTSTRAP {
+        int id PK
+    }
+    PARCELS {
+        uuid id PK
+        uuid owner_id FK
+        text courier
+        text tracking_number
+        text status
+        bigint created_at
+        bigint updated_at
+    }
 ```
 
-SQLite stores the ID and UTC timestamp as text. PostgreSQL uses UUID and TIMESTAMPTZ. Goose tracks schema versions in its own table.
+SQLite stores IDs and the user creation timestamp as text. PostgreSQL uses UUID and TIMESTAMPTZ. Session and parcel timestamps are UTC Unix microseconds. Parcels are unique per account, courier and tracking number. Goose tracks schema versions in its own table.
+
+## Authentication flow
+
+```mermaid
+sequenceDiagram
+    participant O as Operator
+    participant CLI as Bootstrap CLI
+    participant D as Database
+    participant C as Client
+    participant A as Auth API
+    O->>CLI: Enter username and password locally
+    CLI->>D: Atomically claim bootstrap and create account
+    C->>A: POST login with username and password
+    A->>A: Check username rate limit and wait for a password slot
+    A->>D: Read password hash and store session token digest
+    A-->>C: Opaque bearer token
+    C->>A: POST logout with bearer token
+    A->>D: Revoke matching active session by token digest
+    A-->>C: 204 No Content
+```
+
+## Parcel request flow
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant API as Parcel API
+    participant A as Auth service
+    participant DB as Database
+    C->>API: Parcel request with bearer token
+    API->>A: Hash the bearer token
+    A->>DB: Find active session by digest and check both expiry limits
+    alt Active session
+        opt Last activity is at least one minute old
+            A->>DB: Record session activity
+        end
+        A-->>API: Account UUID
+        API->>DB: Read or change parcel using account UUID
+        DB-->>API: Owner-scoped result
+        API-->>C: Parcel response
+    else Invalid or revoked session
+        API-->>C: 401 Unauthorized
+    end
+```

@@ -50,7 +50,7 @@ Use a modular monolith, not microservices. Domain logic depends on interfaces; a
 
   IDs                                 google/uuid NewV7
 
-  Authentication                      golang-jwt/jwt/v5, Ed25519, Argon2id
+  Authentication                      Opaque bearer sessions, Argon2id
 
   Database                            SQLite default, PostgreSQL optional
 
@@ -60,7 +60,7 @@ Use a modular monolith, not microservices. Domain logic depends on interfaces; a
 
   Scheduling                          Database-backed leases and bounded goroutines
 
-  Rate limiting                       golang.org/x/time/rate plus persistent quotas
+  Rate limiting                       Per-username login buckets plus persistent courier quotas
 
   Logs                                log/slog, local metrics, optional OpenTelemetry export
 
@@ -132,9 +132,9 @@ erDiagram
 
   households / memberships            household_id, user_id, role
 
-  sessions                            user_id, expiry, revoked_at, token_family
+  sessions                            user_id, token_hash, expires_at, last_used_at, revoked_at
 
-  refresh_tokens / api_tokens         token_hash, scopes, expiry, revocation
+  api_tokens         token_hash, scopes, expiry, revocation
 
   orders                              owner_id, retailer, external_reference, ordered_at, currency
 
@@ -168,7 +168,6 @@ All private endpoints require authentication and resource-level authorisation. U
   Method             Path (prefix /api/v1)   Purpose
   ------------------ ----------------------- ---------------------------
   POST               /auth/login             Authenticate
-  POST               /auth/refresh           Rotate refresh token
   POST               /auth/logout            Revoke session
   GET/POST           /parcels                List/create
   GET/PATCH/DELETE   /parcels/{id}           Read/update/delete
@@ -184,7 +183,7 @@ All private endpoints require authentication and resource-level authorisation. U
   GET                /events                 Authorised SSE stream
   GET                /health                 Minimal liveness only
 
-Use opaque cursor pagination (created_at and ID tie-breaker), bounded page sizes, RFC 9457 problem details, request size limits, idempotency keys for retried creates, and ETags where appropriate. Return 401 for missing/invalid auth, 403 for insufficient scopes, 404 for inaccessible individual resources where appropriate, 429 with Retry-After for rate limits. Private responses must not be cached by shared proxies.
+Use opaque cursor pagination (created_at and ID tie-breaker), bounded page sizes, RFC 9457 problem details, request size limits, and ETags where appropriate. Parcels are unique by account, courier and tracking number. Return 401 for missing/invalid auth, 403 for insufficient scopes, 404 for inaccessible individual resources where appropriate, 429 with Retry-After for rate limits. Private responses must not be cached by shared proxies.
 
 ``` json
 {
@@ -208,26 +207,24 @@ sequenceDiagram
   participant D as Database
   participant P as Parcel API
   C->>A: Authenticate
-  A->>D: Verify account and create session
-  A-->>C: Short-lived JWT and opaque refresh token
-  C->>P: Bearer JWT
-  P->>P: Verify signature, issuer, audience, expiry, scopes
-  P->>D: Check session and resource ownership
+  A->>D: Verify account and store session token digest
+  A-->>C: Opaque bearer token
+  C->>P: Bearer token
+  P->>D: Find active session by token digest and check ownership
   D-->>P: Authorised data
   P-->>C: JSON
-  C->>A: Refresh token
-  A->>D: Atomically rotate token
-  A-->>C: New token pair
+  C->>A: Logout with bearer token
+  A->>D: Revoke session by token digest
 ```
 
-Proposed defaults: 15-minute access JWT, 30-day refresh session with rotation and reuse detection, per-installation Ed25519 keys and key rotation. Validate algorithm allowlist, issuer, audience, expiry and session revocation. Hash opaque tokens at rest; encrypt recoverable integration secrets with authenticated encryption and a separately protected key. Never put personal data in JWTs. Use Argon2id for passwords, rate-limit login, no default password, one-time local bootstrap. Support TOTP, recovery codes, passkeys and OIDC in later phases. Native and third-party OAuth clients use authorisation code with PKCE and system browser; use established libraries or identity provider rather than inventing OAuth. Web sessions use Secure HttpOnly SameSite cookies and CSRF protection. iOS stores tokens in Keychain. Home Assistant uses narrowly scoped revocable service tokens. Admin, member and viewer roles; ownership checks on every resource and stream. Host administrators can access underlying storage; do not promise isolation from root.
+Local sessions expire 30 days after login or after seven days of inactivity. The database stores only the SHA-256 digest of the bearer token. Use Argon2id for passwords, rate-limit login per username and set up the first account through one-time local bootstrap. Encrypt recoverable integration secrets with authenticated encryption and a separately protected key. Support TOTP, recovery codes, passkeys and OIDC in later phases. Native and third-party OAuth clients use authorisation code with PKCE and system browser; use established libraries or identity provider rather than inventing OAuth. Web sessions use Secure HttpOnly SameSite cookies and CSRF protection. iOS stores tokens in Keychain. Home Assistant uses narrowly scoped revocable service tokens. Admin, member and viewer roles; ownership checks on every resource and stream. Host administrators can access underlying storage; do not promise isolation from root.
 
   ------------------------------------------------------------------------------------------------------------------------------------
   Threat                              Control
   ----------------------------------- ------------------------------------------------------------------------------------------------
   Guessed UUID or endpoint            Deny by default; ownership and scope checks
 
-  Stolen token                        Short lifetime, revocation, rotation, reuse detection
+  Stolen token                        Absolute and idle expiry, revocation
 
   Injection                           Parameterised SQL, output escaping, validation
 
@@ -244,7 +241,7 @@ Proposed defaults: 15-minute access JWT, 30-day refresh session with rotation an
   Data loss                           Tested encrypted backups and restore
   ------------------------------------------------------------------------------------------------------------------------------------
 
-TLS required outside development; private VPN preferred over public exposure. Restrict CORS and trusted proxy headers. Run container as non-root with minimal privileges. Local audit logs have retention controls and no secrets. Document vulnerability reporting in SECURITY.md. Security tests cover cross-user access, token replay, refresh races, webhook validation and SSRF.
+TLS required outside development; private VPN preferred over public exposure. Restrict CORS and trusted proxy headers. Run container as non-root with minimal privileges. Local audit logs have retention controls and no secrets. Document vulnerability reporting in SECURITY.md. Security tests cover cross-user access, expired and revoked sessions, webhook validation and SSRF.
 
 ## 7. Tracking engine and caching
 
@@ -392,12 +389,14 @@ Unit tests for normalisation, parsers and policy; fixture-based courier contract
 
 ## 13. Roadmap
 
+Version 0.0.3 implements the Phase 1 local bootstrap and session API. Version 0.0.4 implements Phase 2 parcel CRUD and database-backed reads. See the [local authentication decision](docs/adr/0003-local-authentication.md), [parcel access decision](docs/adr/0004-parcel-access.md) and [implemented flow diagrams](docs/diagrams/scaffold.md).
+
   ----------------------------------------------------------------------------------------------------------
   Phase                               Deliverable / acceptance gate
   ----------------------------------- ----------------------------------------------------------------------
   0                                   ADRs, threat model, OpenAPI draft, verify courier access
 
-  1                                   Go scaffold, migrations, SQLite, secure bootstrap and JWT
+  1                                   Go scaffold, migrations, SQLite, secure bootstrap and opaque bearer sessions
 
   2                                   Parcel CRUD, UUIDv7, ownership tests and cached reads
 
@@ -418,6 +417,6 @@ Unit tests for normalisation, parsers and policy; fixture-based courier contract
 
 ## 14. Architecture decisions and open questions
 
-Accepted direction from discussion: Go, API-first, UUIDv7, JWT, persistent caching, self-hosting, local AI, Home Assistant, diagrams as documentation. Proposed implementation decisions: SQLite default, PostgreSQL optional, modular monolith, Ed25519, opaque refresh tokens, SSE, transactional outbox, React and SwiftUI, AGPL-3.0. Confirm licence, first courier and its quota/retention terms, initial deployment hardware, identity provider strategy, household sharing policy, APNs distribution, email OAuth approval and backup key management before implementation. The ParcelVault name is a working name; availability and trademarks have not been checked.
+Accepted direction from discussion: Go, API-first, UUIDv7, opaque sessions, persistent caching, self-hosting, local AI, Home Assistant, diagrams as documentation. Proposed implementation decisions: SQLite default, PostgreSQL optional, modular monolith, SSE, transactional outbox, React and SwiftUI, AGPL-3.0. Confirm licence, first courier and its quota/retention terms, initial deployment hardware, identity provider strategy, household sharing policy, APNs distribution, email OAuth approval and backup key management before implementation. The ParcelVault name is a working name; availability and trademarks have not been checked.
 
 Maintain ADRs for each significant decision. Keep Mermaid diagrams in version control and update them alongside implementation changes. This document is a design draft, not a security audit, verified API integration or working application.

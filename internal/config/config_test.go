@@ -32,14 +32,20 @@ func configFile(t *testing.T, content string) {
 func TestLoadPrecedence(t *testing.T) {
 	cleanEnv(t)
 	cfg, err := Load()
-	if err != nil || cfg != (Config{"127.0.0.1:8080", slog.LevelInfo, 10 * time.Second, "sqlite", "data/parcelvault.db"}) {
+	if err != nil || cfg != (Config{
+		ListenAddr: "127.0.0.1:8080", LogLevel: slog.LevelInfo, ShutdownTimeout: 10 * time.Second,
+		DatabaseDriver: "sqlite", DatabaseSource: "data/parcelvault.db",
+	}) {
 		t.Fatalf("defaults: %+v, %v", cfg, err)
 	}
 	configFile(t, `{"listen_addr":"[::1]:9090","log_level":"debug","shutdown_timeout":"2s","database_driver":"postgres","postgres_dsn":"file-source"}`)
 	t.Setenv("PARCELVAULT_LOG_LEVEL", "WARN")
 	t.Setenv("PARCELVAULT_POSTGRES_DSN", "test-source")
 	cfg, err = Load()
-	if err != nil || cfg != (Config{"[::1]:9090", slog.LevelWarn, 2 * time.Second, "postgres", "test-source"}) {
+	if err != nil || cfg != (Config{
+		ListenAddr: "[::1]:9090", LogLevel: slog.LevelWarn, ShutdownTimeout: 2 * time.Second,
+		DatabaseDriver: "postgres", DatabaseSource: "test-source",
+	}) {
 		t.Fatalf("wrong effective settings, error %v", err)
 	}
 }

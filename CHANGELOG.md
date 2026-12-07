@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.4 · Parcel management
+
+- Added authenticated create, list, read, edit and delete endpoints for manually entered parcels.
+- Added UUIDv7 parcel IDs, cursor pagination and conflict responses for duplicate courier and tracking numbers within one account.
+- Added SQLite and PostgreSQL migrations with ownership and session revocation tests.
+- Request bodies use case-sensitive member names and reject unknown or duplicate members. An explicit null is treated as an omitted member.
+
+## 0.0.3 · Local authentication
+
+- Added a one-time local bootstrap command for the first account, with hidden terminal input, specific validation errors and Argon2id password hashing.
+- Added login and logout with opaque bearer sessions, a 30-day absolute lifetime and a seven-day idle timeout.
+- Added dual-dialect session migrations, per-username login limits and bounded password-check concurrency.
+- Bootstrap prints plain errors instead of JSON logs, stops at Ctrl-C during the password prompt with terminal echo restored, and `--help` prints usage.
+
 ## 0.0.2 · Database foundation
 
 - Added default SQLite storage and optional PostgreSQL with embedded migrations for the initial users table.
