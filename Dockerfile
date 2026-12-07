@@ -14,6 +14,7 @@ COPY --from=build /out/parcelvault /usr/local/bin/parcelvault
 RUN mkdir -p /var/lib/parcelvault && chown 65532:65532 /var/lib/parcelvault && chmod 700 /var/lib/parcelvault
 USER 65532:65532
 ENV PARCELVAULT_SQLITE_PATH=/var/lib/parcelvault/parcelvault.db
+ENV PARCELVAULT_AUTH_SIGNING_KEY_FILE=/var/lib/parcelvault/parcelvault-auth.key
 ENV PARCELVAULT_LISTEN_ADDR=0.0.0.0:8080
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/parcelvault"]

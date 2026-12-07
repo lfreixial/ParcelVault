@@ -1,4 +1,4 @@
-// Package api serves the unauthenticated operational endpoints.
+// Package api serves the HTTP contract.
 package api
 
 import (
@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/lfreixial/ParcelVault/internal/auth"
+	"github.com/lfreixial/ParcelVault/internal/parcels"
 	"github.com/lfreixial/ParcelVault/internal/version"
 )
 
-func New(ready func(context.Context) bool) http.Handler {
+func New(ready func(context.Context) bool, authService *auth.Service, parcelStore *parcels.Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", readOnly(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -24,6 +26,8 @@ func New(ready func(context.Context) bool) http.Handler {
 	mux.HandleFunc("/api/v1/version", readOnly(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": version.Version})
 	}))
+	registerAuth(mux, authService)
+	registerParcels(mux, authService, parcelStore)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound)
 	})
@@ -41,12 +45,16 @@ func readOnly(next http.HandlerFunc) http.HandlerFunc {
 			problem(w, http.StatusMethodNotAllowed)
 			return
 		}
-		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if hasBody(r) {
 			problem(w, http.StatusRequestEntityTooLarge)
 			return
 		}
 		next(w, r)
 	}
+}
+
+func hasBody(r *http.Request) bool {
+	return r.ContentLength != 0 || len(r.TransferEncoding) != 0
 }
 
 func problem(w http.ResponseWriter, status int) {

@@ -8,10 +8,14 @@
 !internal/
 !internal/api/
 !internal/api/*.go
+!internal/auth/
+!internal/auth/*.go
 !internal/config/
 !internal/config/*.go
 !internal/database/
 !internal/database/*.go
+!internal/parcels/
+!internal/parcels/*.go
 !migrations/
 !migrations/embed.go
 !migrations/postgres/

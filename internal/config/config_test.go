@@ -11,7 +11,7 @@ import (
 
 func cleanEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"CONFIG_FILE", "LISTEN_ADDR", "LOG_LEVEL", "SHUTDOWN_TIMEOUT", "DATABASE_DRIVER", "SQLITE_PATH", "POSTGRES_DSN"} {
+	for _, key := range []string{"CONFIG_FILE", "LISTEN_ADDR", "LOG_LEVEL", "SHUTDOWN_TIMEOUT", "DATABASE_DRIVER", "SQLITE_PATH", "POSTGRES_DSN", "AUTH_SIGNING_KEY_FILE"} {
 		name := "PARCELVAULT_" + key
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
@@ -32,14 +32,21 @@ func configFile(t *testing.T, content string) {
 func TestLoadPrecedence(t *testing.T) {
 	cleanEnv(t)
 	cfg, err := Load()
-	if err != nil || cfg != (Config{"127.0.0.1:8080", slog.LevelInfo, 10 * time.Second, "sqlite", "data/parcelvault.db"}) {
+	if err != nil || cfg != (Config{
+		ListenAddr: "127.0.0.1:8080", LogLevel: slog.LevelInfo, ShutdownTimeout: 10 * time.Second,
+		DatabaseDriver: "sqlite", DatabaseSource: "data/parcelvault.db", AuthSigningKeyFile: "data/parcelvault-auth.key",
+	}) {
 		t.Fatalf("defaults: %+v, %v", cfg, err)
 	}
-	configFile(t, `{"listen_addr":"[::1]:9090","log_level":"debug","shutdown_timeout":"2s","database_driver":"postgres","postgres_dsn":"file-source"}`)
+	configFile(t, `{"listen_addr":"[::1]:9090","log_level":"debug","shutdown_timeout":"2s","database_driver":"postgres","postgres_dsn":"file-source","auth_signing_key_file":"file.key"}`)
 	t.Setenv("PARCELVAULT_LOG_LEVEL", "WARN")
 	t.Setenv("PARCELVAULT_POSTGRES_DSN", "test-source")
+	t.Setenv("PARCELVAULT_AUTH_SIGNING_KEY_FILE", "environment.key")
 	cfg, err = Load()
-	if err != nil || cfg != (Config{"[::1]:9090", slog.LevelWarn, 2 * time.Second, "postgres", "test-source"}) {
+	if err != nil || cfg != (Config{
+		ListenAddr: "[::1]:9090", LogLevel: slog.LevelWarn, ShutdownTimeout: 2 * time.Second,
+		DatabaseDriver: "postgres", DatabaseSource: "test-source", AuthSigningKeyFile: "environment.key",
+	}) {
 		t.Fatalf("wrong effective settings, error %v", err)
 	}
 }
@@ -54,6 +61,7 @@ func TestInvalidConfig(t *testing.T) {
 		`{"database_driver":"private-marker"}`, `{"database_driver":"postgres"}`, `{"sqlite_path":" "}`,
 		`{"shutdown_timeout":"0s"}`, `{"shutdown_timeout":"31s"}`,
 		`{"shutdown_timeout":"private-marker"}`, strings.Repeat(" ", maxFileSize) + "{}",
+		`{"auth_signing_key_file":" "}`, `{"auth_signing_key_file":null}`,
 	} {
 		configFile(t, content)
 		assertInvalid(t)

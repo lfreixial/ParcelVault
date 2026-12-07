@@ -392,6 +392,8 @@ Unit tests for normalisation, parsers and policy; fixture-based courier contract
 
 ## 13. Roadmap
 
+Version 0.0.3 implements the Phase 1 local bootstrap and session API. Version 0.0.4 implements Phase 2 parcel CRUD and database-backed reads. See the [local authentication decision](docs/adr/0003-local-authentication.md), [parcel access decision](docs/adr/0004-parcel-access.md) and [implemented flow diagrams](docs/diagrams/scaffold.md).
+
   ----------------------------------------------------------------------------------------------------------
   Phase                               Deliverable / acceptance gate
   ----------------------------------- ----------------------------------------------------------------------
