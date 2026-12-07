@@ -178,8 +178,15 @@ func scanParcel(row interface{ Scan(...any) error }) (Parcel, error) {
 	return p, nil
 }
 
+// ownerTrackingKey mirrors parcels_owner_courier_tracking_key in migrations 00003.
+var ownerTrackingKey = sqlerr.Unique{
+	Name:    "parcels_owner_courier_tracking_key",
+	Table:   "parcels",
+	Columns: []string{"owner_id", "courier", "tracking_number"},
+}
+
 func parcelError(err error) error {
-	if sqlerr.IsUniqueViolation(err, "parcels_owner_courier_tracking_key") {
+	if ownerTrackingKey.Violated(err) {
 		return ErrConflict
 	}
 	return err
