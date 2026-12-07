@@ -12,46 +12,64 @@ import (
 
 const parcelPath = "/api/v1/parcels"
 
+type createParcelRequest struct {
+	Courier        string `json:"courier"`
+	TrackingNumber string `json:"tracking_number"`
+}
+
+type updateParcelRequest struct {
+	Courier        *string `json:"courier"`
+	TrackingNumber *string `json:"tracking_number"`
+}
+
 func registerParcels(mux *http.ServeMux, service *auth.Service, store *parcels.Store) {
-	mux.HandleFunc(parcelPath, requireAccount(service, func(w http.ResponseWriter, r *http.Request, owner string) {
-		switch r.Method {
-		case http.MethodGet:
-			readOnly(func(w http.ResponseWriter, r *http.Request) {
-				listParcels(w, r, store, owner)
-			})(w, r)
-		case http.MethodPost:
-			createParcel(w, r, store, owner)
-		default:
-			w.Header().Set("Allow", "GET, POST")
-			problem(w, http.StatusMethodNotAllowed)
+	const itemPath = parcelPath + "/{id}"
+	mux.HandleFunc("GET "+parcelPath, requireAccount(service, func(w http.ResponseWriter, r *http.Request, owner string) {
+		if requireEmptyBody(w, r) {
+			listParcels(w, r, store, owner)
 		}
 	}))
-	mux.HandleFunc(parcelPath+"/{id}", requireAccount(service, func(w http.ResponseWriter, r *http.Request, owner string) {
-		id := r.PathValue("id")
-		switch r.Method {
-		case http.MethodGet:
-			readOnly(func(w http.ResponseWriter, r *http.Request) {
-				p, err := store.Get(r.Context(), owner, id)
-				writeParcelResult(w, http.StatusOK, p, err)
-			})(w, r)
-		case http.MethodPatch:
-			changes, ok := readParcelChanges(w, r)
-			if !ok {
-				return
-			}
-			p, err := store.Update(r.Context(), owner, id, changes)
+	mux.HandleFunc("POST "+parcelPath, requireAccount(service, func(w http.ResponseWriter, r *http.Request, owner string) {
+		request, ok := decodeJSON[createParcelRequest](w, r, maxJSONBody)
+		if !ok {
+			return
+		}
+		p, err := store.Create(r.Context(), owner, request.Courier, request.TrackingNumber)
+		if err == nil {
+			w.Header().Set("Location", parcelPath+"/"+p.ID)
+		}
+		writeParcelResult(w, http.StatusCreated, p, err)
+	}))
+	mux.HandleFunc("GET "+itemPath, requireAccount(service, func(w http.ResponseWriter, r *http.Request, owner string) {
+		if requireEmptyBody(w, r) {
+			p, err := store.Get(r.Context(), owner, r.PathValue("id"))
 			writeParcelResult(w, http.StatusOK, p, err)
-		case http.MethodDelete:
-			if hasBody(r) {
-				problem(w, http.StatusRequestEntityTooLarge)
-				return
-			}
-			writeParcelResult(w, http.StatusNoContent, nil, store.Delete(r.Context(), owner, id))
-		default:
-			w.Header().Set("Allow", "GET, PATCH, DELETE")
-			problem(w, http.StatusMethodNotAllowed)
 		}
 	}))
+	mux.HandleFunc("PATCH "+itemPath, requireAccount(service, func(w http.ResponseWriter, r *http.Request, owner string) {
+		request, ok := decodeJSON[updateParcelRequest](w, r, maxJSONBody)
+		if !ok {
+			return
+		}
+		changes := parcels.Changes{Courier: request.Courier, TrackingNumber: request.TrackingNumber}
+		p, err := store.Update(r.Context(), owner, r.PathValue("id"), changes)
+		writeParcelResult(w, http.StatusOK, p, err)
+	}))
+	mux.HandleFunc("DELETE "+itemPath, requireAccount(service, func(w http.ResponseWriter, r *http.Request, owner string) {
+		if requireEmptyBody(w, r) {
+			writeParcelResult(w, http.StatusNoContent, nil, store.Delete(r.Context(), owner, r.PathValue("id")))
+		}
+	}))
+	registerParcelFallback(mux, service, parcelPath, "GET, POST")
+	registerParcelFallback(mux, service, itemPath, "GET, PATCH, DELETE")
+}
+
+func registerParcelFallback(mux *http.ServeMux, service *auth.Service, path, allow string) {
+	fallback := requireAccount(service, func(w http.ResponseWriter, r *http.Request, _ string) {
+		methodNotAllowed(allow)(w, r)
+	})
+	mux.HandleFunc(path, fallback)
+	mux.HandleFunc("HEAD "+path, fallback)
 }
 
 func requireAccount(service *auth.Service, next func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
@@ -89,41 +107,6 @@ func listParcels(w http.ResponseWriter, r *http.Request, store *parcels.Store, o
 	}
 	page, err := store.List(r.Context(), owner, limit, params.Get("cursor"))
 	writeParcelResult(w, http.StatusOK, page, err)
-}
-
-func createParcel(w http.ResponseWriter, r *http.Request, store *parcels.Store, owner string) {
-	changes, ok := readParcelChanges(w, r)
-	if !ok {
-		return
-	}
-	keys := r.Header.Values("Idempotency-Key")
-	if changes.Courier == nil || changes.TrackingNumber == nil || len(keys) > 1 {
-		problem(w, http.StatusBadRequest)
-		return
-	}
-	var key *string
-	if len(keys) == 1 {
-		key = &keys[0]
-	}
-	p, err := store.Create(r.Context(), owner, *changes.Courier, *changes.TrackingNumber, key)
-	if err == nil {
-		w.Header().Set("Location", parcelPath+"/"+p.ID)
-	}
-	writeParcelResult(w, http.StatusCreated, p, err)
-}
-
-func readParcelChanges(w http.ResponseWriter, r *http.Request) (parcels.Changes, bool) {
-	fields, ok := readJSONFields(w, r)
-	if !ok {
-		return parcels.Changes{}, false
-	}
-	for key, value := range fields {
-		if (key != "courier" && key != "tracking_number") || value == nil {
-			problem(w, http.StatusBadRequest)
-			return parcels.Changes{}, false
-		}
-	}
-	return parcels.Changes{Courier: fields["courier"], TrackingNumber: fields["tracking_number"]}, true
 }
 
 func writeParcelResult(w http.ResponseWriter, status int, result any, err error) {

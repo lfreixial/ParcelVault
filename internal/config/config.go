@@ -13,25 +13,23 @@ import (
 )
 
 type Config struct {
-	ListenAddr         string
-	LogLevel           slog.Level
-	ShutdownTimeout    time.Duration
-	DatabaseDriver     string
-	DatabaseSource     string
-	AuthSigningKeyFile string
+	ListenAddr      string
+	LogLevel        slog.Level
+	ShutdownTimeout time.Duration
+	DatabaseDriver  string
+	DatabaseSource  string
 }
 
 const maxFileSize = 64 << 10
 
 func Load() (Config, error) {
 	values := map[string]string{
-		"listen_addr":           "127.0.0.1:8080",
-		"log_level":             "info",
-		"shutdown_timeout":      "10s",
-		"database_driver":       "sqlite",
-		"sqlite_path":           "data/parcelvault.db",
-		"postgres_dsn":          "",
-		"auth_signing_key_file": "data/parcelvault-auth.key",
+		"listen_addr":      "127.0.0.1:8080",
+		"log_level":        "info",
+		"shutdown_timeout": "10s",
+		"database_driver":  "sqlite",
+		"sqlite_path":      "data/parcelvault.db",
+		"postgres_dsn":     "",
 	}
 	if path, ok := os.LookupEnv("PARCELVAULT_CONFIG_FILE"); ok {
 		if err := readFile(path, values); err != nil {
@@ -81,13 +79,9 @@ func Load() (Config, error) {
 	default:
 		return Config{}, errors.New("database_driver must be sqlite or postgres")
 	}
-	keyFile := values["auth_signing_key_file"]
-	if strings.TrimSpace(keyFile) == "" {
-		return Config{}, errors.New("auth_signing_key_file requires a filesystem path")
-	}
 	return Config{
 		ListenAddr: addr.String(), LogLevel: level, ShutdownTimeout: timeout,
-		DatabaseDriver: driver, DatabaseSource: source, AuthSigningKeyFile: keyFile,
+		DatabaseDriver: driver, DatabaseSource: source,
 	}, nil
 }
 

@@ -1,12 +1,16 @@
 package database
 
 import (
-	"crypto/ed25519"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/lfreixial/ParcelVault/internal/auth"
 )
@@ -32,86 +36,106 @@ func checkAuth(t *testing.T, db *sql.DB, driver string) {
 	}
 	password := strings.Repeat("p", 20)
 	username := checkBootstrap(t, db, password)
-	_, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service := auth.New(db, key)
+	otherID := addTestUser(t, db, username, "different-account")
+	service := auth.New(db)
+	const wrongPassword = "incorrect-fixture-password"
+
+	// Nonexistent accounts also have independent buckets.
 	for _, name := range []string{username, "unknown-account"} {
-		_, err := service.Login(ctx, name, strings.Repeat("q", 20))
-		if !errors.Is(err, auth.ErrUnauthorized) {
-			t.Fatalf("invalid login returned %v", err)
+		for range 5 {
+			if _, err := service.Login(ctx, name, wrongPassword); !errors.Is(err, auth.ErrUnauthorized) {
+				t.Fatalf("invalid login returned %v", err)
+			}
+		}
+		if _, err := service.Login(ctx, name, wrongPassword); !errors.Is(err, auth.ErrLoginLimited) {
+			t.Fatalf("exhausted login bucket returned %v", err)
 		}
 	}
-	first, err := service.Login(ctx, username, password)
-	if err != nil || first.ExpiresIn != 900 || first.TokenType != "Bearer" {
-		t.Fatalf("valid login failed: %v", err)
+
+	login := func() (string, []byte) {
+		t.Helper()
+		tokens, err := service.Login(ctx, "different-account", password)
+		if err != nil || tokens.ExpiresIn != 30*24*60*60 || tokens.TokenType != "Bearer" {
+			t.Fatalf("login for a separate username failed: %v", err)
+		}
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(tokens.AccessToken)
+		if err != nil || len(raw) != 32 {
+			t.Fatal("login did not issue a 32-byte opaque token")
+		}
+		hash := sha256.Sum256(raw)
+		return tokens.AccessToken, hash[:]
 	}
-	control, err := service.Login(ctx, username, password)
+	token, hash := login()
+	var expires, lastUsed int64
+	if err := db.QueryRowContext(ctx, `SELECT expires_at, last_used_at FROM sessions WHERE token_hash = $1`, hash).Scan(&expires, &lastUsed); err != nil ||
+		expires-lastUsed != (30*24*time.Hour).Microseconds() {
+		t.Fatalf("session hash or expiry was not persisted: %v", err)
+	}
+	restarted := auth.New(db)
+	if owner, err := restarted.Authenticate(ctx, token); err != nil || owner != otherID {
+		t.Fatalf("valid session after restart failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE sessions SET last_used_at = $1 WHERE token_hash = $2`, lastUsed-time.Minute.Microseconds(), hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.Authenticate(ctx, token); err != nil {
+		t.Fatalf("touching active session failed: %v", err)
+	}
+	var touched, immediate int64
+	if err := db.QueryRowContext(ctx, `SELECT last_used_at FROM sessions WHERE token_hash = $1`, hash).Scan(&touched); err != nil || touched < lastUsed {
+		t.Fatalf("activity was not recorded: %v", err)
+	}
+	if _, err := restarted.Authenticate(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT last_used_at FROM sessions WHERE token_hash = $1`, hash).Scan(&immediate); err != nil || immediate != touched {
+		t.Fatalf("session was touched twice within a minute: %v", err)
+	}
+	if err := restarted.Logout(ctx, token); err != nil {
+		t.Fatalf("logout failed: %v", err)
+	}
+	assertInactive(t, restarted, token)
+
+	expired, expiredHash := login()
+	idle, idleHash := login()
+	if _, err := db.ExecContext(ctx, `UPDATE sessions SET expires_at = 0 WHERE token_hash = $1`, expiredHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE sessions SET last_used_at = $1 WHERE token_hash = $2`,
+		time.Now().Add(-7*24*time.Hour).UnixMicro(), idleHash); err != nil {
+		t.Fatal(err)
+	}
+	assertInactive(t, restarted, expired)
+	assertInactive(t, restarted, idle)
+
+	login()
+	var remaining int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE token_hash IN ($1, $2)`, expiredHash, idleHash).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("login did not purge expired sessions: %v", err)
+	}
+}
+
+func assertInactive(t *testing.T, service *auth.Service, token string) {
+	t.Helper()
+	if _, err := service.Authenticate(t.Context(), token); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("inactive session authentication returned %v", err)
+	}
+	if err := service.Logout(t.Context(), token); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("inactive session logout returned %v", err)
+	}
+}
+
+func addTestUser(t *testing.T, db *sql.DB, existing, username string) string {
+	t.Helper()
+	id, err := uuid.NewV7()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rawCount int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM refresh_tokens WHERE token_hash = $1",
-		first.RefreshToken).Scan(&rawCount); err != nil || rawCount != 0 {
-		t.Fatalf("cleartext refresh token found or storage check failed: %v", err)
-	}
-
-	t.Run("concurrent rotation", func(t *testing.T) {
-		type attempt struct {
-			tokens auth.Tokens
-			err    error
-		}
-		results := make(chan attempt, 2)
-		start := make(chan struct{})
-		for range 2 {
-			go func() {
-				<-start
-				tokens, err := service.Refresh(t.Context(), first.RefreshToken)
-				results <- attempt{tokens, err}
-			}()
-		}
-		close(start)
-		success, failure := <-results, <-results
-		if success.err != nil {
-			success, failure = failure, success
-		}
-		if success.err != nil || !errors.Is(failure.err, auth.ErrUnauthorized) {
-			t.Fatalf("wanted one rotation and one replay denial: %v, %v", success.err, failure.err)
-		}
-		if success.tokens.RefreshToken == first.RefreshToken {
-			t.Fatal("rotation reused the original token")
-		}
-		if _, err := service.Refresh(t.Context(), success.tokens.RefreshToken); !errors.Is(err, auth.ErrUnauthorized) {
-			t.Fatalf("refresh after replay returned %v", err)
-		}
-		if err := service.Logout(t.Context(), success.tokens.AccessToken); !errors.Is(err, auth.ErrUnauthorized) {
-			t.Fatalf("access after replay returned %v", err)
-		}
-	})
-
-	// A restart and a replay in the first session must leave the other session usable.
-	restarted := auth.New(db, key)
-	if err := restarted.Logout(ctx, control.AccessToken); err != nil {
-		t.Fatalf("logout of separate session after restart: %v", err)
-	}
-	if _, err := restarted.Refresh(ctx, control.RefreshToken); !errors.Is(err, auth.ErrUnauthorized) {
-		t.Fatalf("refresh after logout returned %v", err)
-	}
-
-	expiring, err := restarted.Login(ctx, username, password)
-	if err != nil {
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO users (id, username, password_hash, created_at)
+		SELECT $1, $2, password_hash, created_at FROM users WHERE username = $3`, id.String(), username, existing); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "UPDATE sessions SET expires_at = 0 WHERE revoked_at IS NULL"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := restarted.Refresh(ctx, expiring.RefreshToken); !errors.Is(err, auth.ErrUnauthorized) {
-		t.Fatalf("refresh after expiry returned %v", err)
-	}
-	if err := restarted.Logout(ctx, expiring.AccessToken); !errors.Is(err, auth.ErrUnauthorized) {
-		t.Fatalf("access after session expiry returned %v", err)
-	}
+	return id.String()
 }
 
 func checkBootstrap(t *testing.T, db *sql.DB, password string) string {

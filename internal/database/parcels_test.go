@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"crypto/ed25519"
 	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
@@ -39,19 +38,8 @@ func checkParcels(t *testing.T, db *sql.DB, driver string) {
 	if err := auth.Bootstrap(ctx, db, "parcel-owner", password); err != nil {
 		t.Fatal(err)
 	}
-	second, err := uuid.NewV7()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO users (id, username, password_hash, created_at)
-		SELECT $1, 'other-owner', password_hash, created_at FROM users WHERE username = 'parcel-owner'`, second.String()); err != nil {
-		t.Fatal(err)
-	}
-	_, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	authService := auth.New(db, key)
+	addTestUser(t, db, "parcel-owner", "other-owner")
+	authService := auth.New(db)
 	login := func(name string) string {
 		t.Helper()
 		tokens, err := authService.Login(ctx, name, password)
@@ -63,13 +51,10 @@ func checkParcels(t *testing.T, db *sql.DB, driver string) {
 	alice, bob := login("parcel-owner"), login("other-owner")
 	handler := api.New(func(context.Context) bool { return true }, authService, parcels.New(db))
 	const route = "/api/v1/parcels"
-	request := func(method, path, token, body, key string) *httptest.ResponseRecorder {
+	request := func(method, path, token, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		if token != "" {
 			r.Header.Set("Authorization", "Bearer "+token)
-		}
-		if key != "" {
-			r.Header.Set("Idempotency-Key", key)
 		}
 		if body != "" {
 			r.Header.Set("Content-Type", "application/json")
@@ -90,66 +75,83 @@ func checkParcels(t *testing.T, db *sql.DB, driver string) {
 		}
 	}
 	bobPage := parcels.Page{}
-	expect(request("GET", route, "", "", ""), 401, nil)
-	expect(request("POST", route, alice, `{"courier":"example","tracking_number":"SAMPLE1","owner_id":"other"}`, ""), 400, nil)
+	expect(request("GET", route, "", ""), 401, nil)
+	expect(request("POST", route, alice, `{"courier":"example","tracking_number":"SAMPLE1","owner_id":"other"}`), 400, nil)
 	const create = `{"courier":"example","tracking_number":"SAMPLE1"}`
 	created := make(chan *httptest.ResponseRecorder, 2)
 	start := make(chan struct{})
 	for range 2 {
 		go func() {
 			<-start
-			created <- request("POST", route, alice, create, "test-key")
+			created <- request("POST", route, alice, create)
 		}()
 	}
 	close(start)
-	var first, retry parcels.Parcel
+	var first parcels.Parcel
 	w, other := <-created, <-created
+	if w.Code != 201 {
+		w, other = other, w
+	}
 	expect(w, 201, &first)
-	expect(other, 201, &retry)
+	expect(other, 409, nil)
+	if other.Header().Get("Content-Type") != "application/problem+json" {
+		t.Fatal("duplicate response did not use problem+json")
+	}
 	id, err := uuid.Parse(first.ID)
-	if err != nil || id.Version() != 7 || first.ID != retry.ID ||
+	if err != nil || id.Version() != 7 ||
 		w.Header().Get("Location") != route+"/"+first.ID || first.Status != "unknown" {
 		t.Fatal("expected one UUIDv7 parcel with local status and a stable location")
 	}
-	expect(request("POST", route, alice, `{"courier":"example","tracking_number":"DIFFERENT"}`, "test-key"), 409, nil)
+	expect(request("POST", route, alice, create), 409, nil)
 	var bobParcel parcels.Parcel
-	expect(request("POST", route, bob, create, "test-key"), 201, &bobParcel)
+	expect(request("POST", route, bob, create), 201, &bobParcel)
 	if bobParcel.ID == first.ID {
-		t.Fatal("create keys are not scoped by owner")
+		t.Fatal("natural key is not scoped by owner")
 	}
-	expect(request("GET", route+"/"+first.ID, bob, "", ""), 404, nil)
-	expect(request("PATCH", route+"/"+first.ID, bob, `{"courier":"other"}`, ""), 404, nil)
-	expect(request("DELETE", route+"/"+first.ID, bob, "", ""), 404, nil)
-	expect(request("GET", route, bob, "", ""), 200, &bobPage)
+	expect(request("GET", route+"/"+first.ID, bob, ""), 404, nil)
+	expect(request("PATCH", route+"/"+first.ID, bob, `{"courier":"other"}`), 404, nil)
+	expect(request("DELETE", route+"/"+first.ID, bob, ""), 404, nil)
+	expect(request("GET", route, bob, ""), 200, &bobPage)
 	if len(bobPage.Items) != 1 || bobPage.Items[0].ID != bobParcel.ID {
 		t.Fatal("list exposed a parcel belonging to another account")
 	}
 
 	var newest, updated parcels.Parcel
-	expect(request("POST", route, alice, create, ""), 201, &newest)
-	expect(request("GET", route+"?cursor=invalid", alice, "", ""), 400, nil)
-	expect(request("GET", route+"?limit=101", alice, "", ""), 400, nil)
-	expect(request("GET", route+"/not-a-uuid", alice, "", ""), 404, nil)
+	expect(request("POST", route, alice, `{"courier":"example","tracking_number":"SAMPLE2"}`), 201, &newest)
+	expect(request("PATCH", route+"/"+newest.ID, alice, `{"courier":"example","tracking_number":"SAMPLE1"}`), 409, nil)
+	expect(request("PATCH", route+"/"+newest.ID, alice, `{"courier":null,"tracking_number":"SAMPLE3"}`), 400, nil)
+	expect(request("GET", route+"/"+newest.ID, alice, ""), 200, &newest)
+	if newest.TrackingNumber != "SAMPLE2" {
+		t.Fatal("a rejected update changed the parcel")
+	}
+	if w := request("PUT", route, alice, ""); w.Code != 405 || w.Header().Get("Allow") != "GET, POST" ||
+		w.Header().Get("Content-Type") != "application/problem+json" {
+		t.Fatal("parcel method routing did not return a custom 405")
+	}
+	expect(request("HEAD", route+"/"+first.ID, alice, ""), 405, nil)
+	expect(request("GET", route+"?cursor=invalid", alice, ""), 400, nil)
+	expect(request("GET", route+"?limit=101", alice, ""), 400, nil)
+	expect(request("GET", route+"/not-a-uuid", alice, ""), 404, nil)
 	page := parcels.Page{}
-	expect(request("GET", route+"?limit=1", alice, "", ""), 200, &page)
+	expect(request("GET", route+"?limit=1", alice, ""), 200, &page)
 	if len(page.Items) != 1 || page.Items[0].ID != newest.ID || page.NextCursor == "" {
 		t.Fatal("incorrect first page")
 	}
 	var secondPage parcels.Page
-	expect(request("GET", route+"?limit=1&cursor="+page.NextCursor, alice, "", ""), 200, &secondPage)
+	expect(request("GET", route+"?limit=1&cursor="+page.NextCursor, alice, ""), 200, &secondPage)
 	if len(secondPage.Items) != 1 || secondPage.Items[0].ID != first.ID || secondPage.NextCursor != "" {
 		t.Fatal("incorrect last page")
 	}
-	expect(request("PATCH", route+"/"+first.ID, alice, `{"courier":"changed"}`, ""), 200, &updated)
+	expect(request("PATCH", route+"/"+first.ID, alice, `{"courier":"changed"}`), 200, &updated)
 	if updated.Courier != "changed" || updated.TrackingNumber != first.TrackingNumber || updated.UpdatedAt.Before(first.UpdatedAt) {
 		t.Fatal("patch changed fields it did not receive or returned an older timestamp")
 	}
-	expect(request("GET", route+"/"+first.ID, alice, "", ""), 200, &updated)
+	expect(request("GET", route+"/"+first.ID, alice, ""), 200, &updated)
 	if updated.Courier != "changed" {
 		t.Fatal("updated parcel was not persisted")
 	}
-	expect(request("DELETE", route+"/"+first.ID, alice, "", ""), 204, nil)
-	expect(request("GET", route+"/"+first.ID, alice, "", ""), 404, nil)
-	expect(request("POST", "/api/v1/auth/logout", alice, "", ""), 204, nil)
-	expect(request("GET", route, alice, "", ""), 401, nil)
+	expect(request("DELETE", route+"/"+first.ID, alice, ""), 204, nil)
+	expect(request("GET", route+"/"+first.ID, alice, ""), 404, nil)
+	expect(request("POST", "/api/v1/auth/logout", alice, ""), 204, nil)
+	expect(request("GET", route, alice, ""), 401, nil)
 }

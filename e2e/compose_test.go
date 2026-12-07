@@ -1,4 +1,6 @@
-package api
+//go:build e2e
+
+package e2e
 
 import (
 	"bytes"
@@ -19,10 +21,9 @@ import (
 	"github.com/lfreixial/ParcelVault/internal/version"
 )
 
+const parcelPath = "/api/v1/parcels"
+
 func TestComposeDeployment(t *testing.T) {
-	if os.Getenv("PARCELVAULT_TEST_COMPOSE") != "1" {
-		t.Skip("run mise run compose-test to exercise Docker Compose")
-	}
 	ctx := t.Context()
 	override := filepath.Join(t.TempDir(), "ports.yaml")
 	if err := os.WriteFile(override, []byte("services:\n  parcelvault:\n    ports: !override [\"127.0.0.1::8080\"]\n"), 0600); err != nil {
@@ -106,7 +107,7 @@ func TestComposeDeployment(t *testing.T) {
 func runDocker(t *testing.T, ctx context.Context, input io.Reader, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Dir = "../.."
+	cmd.Dir = ".."
 	cmd.Stdin = input
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -3,6 +3,5 @@
   "log_level": "info",
   "shutdown_timeout": "10s",
   "database_driver": "sqlite",
-  "sqlite_path": "data/parcelvault.db",
-  "auth_signing_key_file": "data/parcelvault-auth.key"
+  "sqlite_path": "data/parcelvault.db"
 }

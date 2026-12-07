@@ -94,13 +94,13 @@ paths:
                   pattern: '^[^\r\n]*$'
                   description: The decoded password is limited to 1024 UTF-8 bytes.
       responses:
-        '200': {$ref: '#/components/responses/SessionTokens'}
+        '200': {$ref: '#/components/responses/SessionToken'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '413': {$ref: '#/components/responses/BodyRejected'}
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '429':
-          description: The service has reached its login rate or concurrency limit.
+          description: The username has reached its login attempt limit.
           headers:
             Retry-After:
               required: true
@@ -108,27 +108,6 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
-        '500': {$ref: '#/components/responses/InternalError'}
-  /api/v1/auth/refresh:
-    post:
-      operationId: refreshSession
-      description: Exchange a refresh token exactly once. Reusing a spent token revokes its entire session. The JSON body is limited to 8 KiB.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [refresh_token]
-              properties:
-                refresh_token: {$ref: '#/components/schemas/RefreshToken'}
-      responses:
-        '200': {$ref: '#/components/responses/SessionTokens'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '413': {$ref: '#/components/responses/BodyRejected'}
-        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '500': {$ref: '#/components/responses/InternalError'}
   /api/v1/auth/logout:
     post:
@@ -139,7 +118,7 @@ paths:
       responses:
         '204': {description: The session has been revoked.}
         '401':
-          description: The bearer access token is missing, invalid, expired or revoked.
+          description: The bearer token is missing or invalid, or the session has expired, timed out from inactivity or been revoked.
           headers:
             WWW-Authenticate:
               required: true
@@ -181,11 +160,6 @@ paths:
       operationId: createParcel
       description: Store a manually entered parcel. The JSON body is limited to 8 KiB.
       security: [{accessToken: []}]
-      parameters:
-        - in: header
-          name: Idempotency-Key
-          description: Optional account-scoped key. An identical retry returns the existing parcel while it exists.
-          schema: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
       requestBody:
         required: true
         content:
@@ -196,7 +170,7 @@ paths:
                 - required: [courier, tracking_number]
       responses:
         '201':
-          description: Parcel created or returned for an identical retry.
+          description: Parcel created.
           headers:
             Location:
               required: true
@@ -206,7 +180,7 @@ paths:
               schema: {$ref: '#/components/schemas/Parcel'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/BearerRequired'}
-        '409': {$ref: '#/components/responses/IdempotencyConflict'}
+        '409': {$ref: '#/components/responses/DuplicateParcel'}
         '413': {$ref: '#/components/responses/BodyRejected'}
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -239,6 +213,7 @@ paths:
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/BearerRequired'}
         '404': {$ref: '#/components/responses/ParcelNotFound'}
+        '409': {$ref: '#/components/responses/DuplicateParcel'}
         '413': {$ref: '#/components/responses/BodyRejected'}
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -256,7 +231,7 @@ components:
     accessToken:
       type: http
       scheme: bearer
-      bearerFormat: JWT
+      bearerFormat: opaque
   schemas:
     UUIDv7:
       type: string
@@ -285,7 +260,7 @@ components:
         status: {type: string, const: unknown}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
-    RefreshToken:
+    OpaqueToken:
       type: string
       pattern: '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
       description: Opaque, unpadded base64url token. Treat this value as a secret.
@@ -298,7 +273,7 @@ components:
         status: {type: integer}
   responses:
     BearerRequired:
-      description: The bearer access token is missing, invalid, expired or revoked.
+      description: The bearer token is missing or invalid, or the session has expired, timed out from inactivity or been revoked.
       headers:
         WWW-Authenticate:
           required: true
@@ -316,13 +291,13 @@ components:
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
-    IdempotencyConflict:
-      description: The key was already used by this account with different input.
+    DuplicateParcel:
+      description: This account already has a parcel with the same courier and tracking number.
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
-    SessionTokens:
-      description: A signed access token and a single-use refresh token.
+    SessionToken:
+      description: An opaque bearer token valid for a session with a 30-day absolute lifetime and a seven-day idle timeout.
       headers:
         Cache-Control:
           required: true
@@ -331,23 +306,21 @@ components:
         application/json:
           schema:
             type: object
-            required: [access_token, refresh_token, token_type, expires_in]
+            required: [access_token, token_type, expires_in]
             properties:
-              access_token: {type: string}
-              refresh_token: {$ref: '#/components/schemas/RefreshToken'}
+              access_token: {$ref: '#/components/schemas/OpaqueToken'}
               token_type: {type: string, const: Bearer}
               expires_in:
                 type: integer
-                minimum: 1
-                maximum: 900
-                description: Access token lifetime in seconds at issuance.
+                const: 2592000
+                description: Absolute session lifetime in seconds at issuance.
     InvalidRequest:
       description: The request contains malformed or invalid input.
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Unauthorized:
-      description: Credentials are invalid, or the refresh token is unknown, expired, used or revoked.
+      description: The username or password is invalid.
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}

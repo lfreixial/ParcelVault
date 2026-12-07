@@ -3,14 +3,14 @@
 ## 0.0.4 · Parcel management
 
 - Added authenticated create, list, read, edit and delete endpoints for manually entered parcels.
-- Added UUIDv7 parcel IDs, cursor pagination and optional account-scoped idempotency keys for create retries.
+- Added UUIDv7 parcel IDs, cursor pagination and conflict responses for duplicate courier and tracking numbers within one account.
 - Added SQLite and PostgreSQL migrations with ownership and session revocation tests.
 
 ## 0.0.3 · Local authentication
 
 - Added a one-time local bootstrap command for the first account, with hidden terminal input, specific validation errors and Argon2id password hashing.
-- Added login, refresh and logout, signed access tokens, single-use refresh tokens and session revocation on replay.
-- Added dual-dialect session migrations, a persistent Ed25519 signing key file and per-process login limits.
+- Added login and logout with opaque bearer sessions, a 30-day absolute lifetime and a seven-day idle timeout.
+- Added dual-dialect session migrations, per-username login limits and bounded password-check concurrency.
 
 ## 0.0.2 · Database foundation
 

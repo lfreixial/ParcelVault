@@ -3,10 +3,8 @@ package parcels
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"regexp"
 	"strconv"
@@ -14,16 +12,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/lfreixial/ParcelVault/internal/ids"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 var (
 	ErrInvalid  = errors.New("invalid parcel input")
 	ErrNotFound = errors.New("parcel not found")
-	ErrConflict = errors.New("parcel create key conflicts with an earlier request")
+	ErrConflict = errors.New("parcel already exists for this courier and tracking number")
 
 	courierPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	trackingPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
-	keyPattern      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 )
 
 type Parcel struct {
@@ -54,31 +55,19 @@ func New(db *sql.DB) *Store {
 
 const columns = "id, courier, tracking_number, status, created_at, updated_at"
 
-func (s *Store) Create(ctx context.Context, owner, courier, tracking string, key *string) (Parcel, error) {
-	if !validChanges(Changes{&courier, &tracking}) || (key != nil && !keyPattern.MatchString(*key)) {
+func (s *Store) Create(ctx context.Context, owner, courier, tracking string) (Parcel, error) {
+	if !validChanges(Changes{&courier, &tracking}) {
 		return Parcel{}, ErrInvalid
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Parcel{}, err
 	}
-	var fingerprint *string
-	if key != nil {
-		hash := sha256.Sum256([]byte(courier + "\x00" + tracking))
-		encoded := hex.EncodeToString(hash[:])
-		fingerprint = &encoded
-	}
 	now := time.Now().UnixMicro()
-	p, err := scanParcel(s.db.QueryRowContext(ctx, `
-		INSERT INTO parcels (id, owner_id, courier, tracking_number, created_at, updated_at, create_key, create_fingerprint)
-		VALUES ($1, $2, $3, $4, $5, $5, $6, $7)
-		ON CONFLICT (owner_id, create_key) DO UPDATE SET create_key = excluded.create_key
-		WHERE parcels.create_fingerprint = excluded.create_fingerprint
-		RETURNING `+columns, id.String(), owner, courier, tracking, now, key, fingerprint))
-	if errors.Is(err, ErrNotFound) {
-		return Parcel{}, ErrConflict
-	}
-	return p, err
+	return scanParcel(s.db.QueryRowContext(ctx, `
+		INSERT INTO parcels (id, owner_id, courier, tracking_number, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $5)
+		RETURNING `+columns, id.String(), owner, courier, tracking, now))
 }
 
 func (s *Store) List(ctx context.Context, owner string, limit int, cursor string) (Page, error) {
@@ -119,14 +108,14 @@ func (s *Store) List(ctx context.Context, owner string, limit int, cursor string
 }
 
 func (s *Store) Get(ctx context.Context, owner, id string) (Parcel, error) {
-	if !validID(id) {
+	if !ids.IsV7(id) {
 		return Parcel{}, ErrNotFound
 	}
 	return scanParcel(s.db.QueryRowContext(ctx, "SELECT "+columns+" FROM parcels WHERE owner_id = $1 AND id = $2", owner, id))
 }
 
 func (s *Store) Update(ctx context.Context, owner, id string, changes Changes) (Parcel, error) {
-	if !validID(id) {
+	if !ids.IsV7(id) {
 		return Parcel{}, ErrNotFound
 	}
 	if !validChanges(changes) {
@@ -140,7 +129,7 @@ func (s *Store) Update(ctx context.Context, owner, id string, changes Changes) (
 }
 
 func (s *Store) Delete(ctx context.Context, owner, id string) error {
-	if !validID(id) {
+	if !ids.IsV7(id) {
 		return ErrNotFound
 	}
 	result, err := s.db.ExecContext(ctx, "DELETE FROM parcels WHERE owner_id = $1 AND id = $2", owner, id)
@@ -160,11 +149,6 @@ func validChanges(c Changes) bool {
 		(c.TrackingNumber == nil || trackingPattern.MatchString(*c.TrackingNumber))
 }
 
-func validID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id.Version() == 7 && id.Variant() == uuid.RFC4122 && id.String() == value
-}
-
 func decodeCursor(cursor string) (int64, string, error) {
 	if len(cursor) > 128 {
 		return 0, "", ErrInvalid
@@ -175,7 +159,7 @@ func decodeCursor(cursor string) (int64, string, error) {
 	}
 	created, id, found := strings.Cut(string(data), ":")
 	micros, err := strconv.ParseInt(created, 10, 64)
-	if err != nil || !found || !validID(id) {
+	if err != nil || !found || !ids.IsV7(id) {
 		return 0, "", ErrInvalid
 	}
 	return micros, id, nil
@@ -189,9 +173,21 @@ func scanParcel(row interface{ Scan(...any) error }) (Parcel, error) {
 		return Parcel{}, ErrNotFound
 	}
 	if err != nil {
-		return Parcel{}, err
+		return Parcel{}, parcelError(err)
 	}
 	p.CreatedAt = time.UnixMicro(created).UTC()
 	p.UpdatedAt = time.UnixMicro(updated).UTC()
 	return p, nil
+}
+
+func parcelError(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "parcels_owner_courier_tracking_key" {
+		return ErrConflict
+	}
+	var lite *sqlite.Error
+	if errors.As(err, &lite) && lite.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		return ErrConflict
+	}
+	return err
 }

@@ -47,10 +47,6 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar, args []
 		return err
 	}
 	defer db.Close()
-	key, err := auth.LoadSigningKey(cfg.AuthSigningKeyFile)
-	if err != nil {
-		return err
-	}
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return errors.New("cannot bind HTTP listener")
@@ -59,7 +55,7 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar, args []
 		probe, cancel := context.WithTimeout(request, time.Second)
 		defer cancel()
 		return ctx.Err() == nil && db.PingContext(probe) == nil
-	}, auth.New(db, key), parcels.New(db))
+	}, auth.New(db), parcels.New(db))
 	return server.Run(ctx, ln, handler, cfg.ShutdownTimeout, logger)
 }
 

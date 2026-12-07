@@ -7,9 +7,7 @@ CREATE TABLE parcels (
     status TEXT NOT NULL DEFAULT 'unknown',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    create_key TEXT,
-    create_fingerprint TEXT,
-    UNIQUE (owner_id, create_key)
+    CONSTRAINT parcels_owner_courier_tracking_key UNIQUE (owner_id, courier, tracking_number)
 ) STRICT;
 CREATE INDEX parcels_owner_created_id ON parcels (owner_id, created_at DESC, id DESC);
 

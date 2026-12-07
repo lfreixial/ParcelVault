@@ -51,13 +51,12 @@ Choose a username of 3–32 characters. Use lowercase ASCII letters, digits, und
 
 | Endpoint | Request | Success |
 | --- | --- | --- |
-| `POST /api/v1/auth/login` | JSON with `username` and `password`. | `200` with an access token and a refresh token. |
-| `POST /api/v1/auth/refresh` | JSON with the current `refresh_token`. | `200` with replacement tokens. |
+| `POST /api/v1/auth/login` | JSON with `username` and `password`. | `200` with a single opaque bearer token. |
 | `POST /api/v1/auth/logout` | `Authorization: Bearer <access_token>` and an empty body. | `204` and immediate session revocation. |
 
-Access tokens expire after at most 15 minutes. A session expires 30 days after login, even if refreshed. Serialize refresh requests for each session and replace the stored token pair after every successful refresh. Presenting a spent refresh token revokes its session, so after a lost refresh response, log in again. Login allows an initial burst of five validly formatted requests per server process, replenishes one attempt every six seconds and allows two concurrent password checks. Use HTTPS for remote access. [OpenAPI](api/openapi.yaml)
+A session expires 30 days after login or after seven days of inactivity, whichever comes first. Login returns `access_token`, `token_type` and `expires_in`. The latter reports the absolute lifetime in seconds. Sign in again after a session expires. Login allows five attempts per username per server process, replenishes one attempt every six seconds and lets two password checks run concurrently. Use HTTPS for remote access. [OpenAPI](api/openapi.yaml)
 
-Use Bash and `jq` to test the endpoints locally without putting passwords or tokens in command arguments. Run this after bootstrapping `local-user` and starting the service.
+Use Bash and `jq` to sign in locally without putting passwords or tokens in command arguments. Run this after bootstrapping `local-user` and starting the service.
 
 ```bash
 read -rsp 'Password: ' password
@@ -65,11 +64,6 @@ printf '\n'
 tokens=$(printf '%s' "$password" | jq -Rs '{username:"local-user",password:.}' |
   curl -fsS -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8080/api/v1/auth/login)
 unset password
-tokens=$(printf '%s' "$tokens" | jq -c '{refresh_token}' |
-  curl -fsS -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8080/api/v1/auth/refresh)
-printf 'Authorization: Bearer %s\n' "$(printf '%s' "$tokens" | jq -r '.access_token')" |
-  curl -fsS -X POST -H @- http://127.0.0.1:8080/api/v1/auth/logout
-unset tokens
 ```
 
 ## Manage parcels
@@ -84,16 +78,24 @@ Send the signed-in session's access token as a bearer token with each request.
 | `PATCH /api/v1/parcels/{id}` | Update the courier, the tracking number or both. |
 | `DELETE /api/v1/parcels/{id}` | Delete one parcel. |
 
-Use a lowercase courier code such as `royal_mail` and a tracking number of up to 128 ASCII letters, digits or hyphens, starting with a letter or digit. Both values are entered manually. Parcel status starts at `unknown` and reads reflect the stored record. For create retries, use the same `Idempotency-Key` and JSON values to retrieve the same parcel. The key lasts until the parcel is deleted. [OpenAPI](api/openapi.yaml)
+Use a lowercase courier code such as `royal_mail` and a tracking number of up to 128 ASCII letters, digits or hyphens, starting with a letter or digit. Both values are entered manually. Parcel status starts at `unknown` and reads reflect the stored record. A courier and tracking number can appear only once per account. A duplicate create or edit returns `409 Conflict`. [OpenAPI](api/openapi.yaml)
 
-After login, run this in the terminal that holds the `tokens` variable to create and list a sample parcel. Choose a different idempotency key to create another sample.
+After login, run this in the terminal that holds the `tokens` variable to create and list a sample parcel. Choose a different tracking number to create another sample.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(printf '%s' "$tokens" | jq -r '.access_token')" |
-  curl -fsS -H @- -H 'Content-Type: application/json' -H 'Idempotency-Key: local-sample-1' \
+  curl -fsS -H @- -H 'Content-Type: application/json' \
     --data '{"courier":"royal_mail","tracking_number":"SAMPLE123"}' http://127.0.0.1:8080/api/v1/parcels
 printf 'Authorization: Bearer %s\n' "$(printf '%s' "$tokens" | jq -r '.access_token')" |
   curl -fsS -H @- http://127.0.0.1:8080/api/v1/parcels
+```
+
+When you finish testing, revoke the session and clear the token variable.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(printf '%s' "$tokens" | jq -r '.access_token')" |
+  curl -fsS -X POST -H @- http://127.0.0.1:8080/api/v1/auth/logout
+unset tokens
 ```
 
 ## Configuration
@@ -108,7 +110,6 @@ The standalone process reads built-in defaults, then the JSON file named by `PAR
 | `database_driver` | `PARCELVAULT_DATABASE_DRIVER` | `sqlite` | `sqlite` or `postgres`. |
 | `sqlite_path` | `PARCELVAULT_SQLITE_PATH` | `data/parcelvault.db` | Local file path. Relative paths resolve from the working directory. |
 | `postgres_dsn` | `PARCELVAULT_POSTGRES_DSN` | Empty | Required when using PostgreSQL. Supply the connection string through a protected file or the process environment. |
-| `auth_signing_key_file` | `PARCELVAULT_AUTH_SIGNING_KEY_FILE` | `data/parcelvault-auth.key` | Path to a regular owner-only file containing a raw 32-byte Ed25519 seed. Relative paths resolve from the working directory. |
 
 ```sh
 cp config.example.json config.json
@@ -120,11 +121,11 @@ The image sets `PARCELVAULT_LISTEN_ADDR=0.0.0.0:8080` inside the container. Comp
 
 ## Storage and upgrades
 
-Before binding HTTP, the service connects to its database, applies pending embedded migrations with a 30-second startup deadline and loads the authentication signing key. Upgrading from 0.0.3 adds the parcels table and preserves your account and sessions. Upgrades from 0.0.2 also add the session and refresh token tables.
+Before binding HTTP, the service connects to its database and applies pending embedded migrations with a 30-second startup deadline. Upgrading from 0.0.2 preserves the users table and adds opaque sessions and parcels.
+
+The formats of migrations 00002 and 00003 changed before release. For local testing with an earlier unreleased build's database, point this build to a fresh database and bootstrap an account there. Keep the earlier database if you need its data.
 
 Standalone SQLite creates its parent directory and database file if needed. Run one service instance per SQLite file on a writable local filesystem. Compose mounts the named volume `parcelvault-data` at `/var/lib/parcelvault`. Recreating the container or running `docker compose down` preserves the volume. `docker compose down -v` deletes it.
-
-The service generates its signing key on first startup if the file does not exist. Compose stores the key in the same persistent volume as SQLite. Keep the signing key private and on persistent storage, including when using PostgreSQL. Installations with multiple app instances must supply the same seed file to each instance. Replacing the key invalidates previously issued access tokens once the service restarts. Clients with a valid refresh token can still obtain a new access token.
 
 For PostgreSQL, create a database and give the service role permission to create tables in its schema. Set `PARCELVAULT_DATABASE_DRIVER=postgres` and provide `PARCELVAULT_POSTGRES_DSN` to the service. Use a verified TLS connection for remote deployments. To exercise both drivers locally, set `PARCELVAULT_TEST_POSTGRES_DSN` to a disposable PostgreSQL database with schema creation privileges and run `mise run check`. The migration tests create and remove a unique test schema.
 

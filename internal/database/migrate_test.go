@@ -87,8 +87,8 @@ func checkMigrations(t *testing.T, db *sql.DB, driver string) {
 		t.Fatalf("upgrade did not create an empty sessions table: rows %d, error %v", count, err)
 	}
 	if _, err := db.ExecContext(ctx, `
-		INSERT INTO sessions (id, user_id, expires_at)
-		VALUES ('019b76da-a800-7000-8000-000000000002', '019b76da-a800-7000-8000-000000000001', 2000000000)`); err != nil {
+		INSERT INTO sessions (id, user_id, token_hash, expires_at, last_used_at)
+		VALUES ('019b76da-a800-7000-8000-000000000002', '019b76da-a800-7000-8000-000000000001', $1, 2000000000000000, 1999000000000000)`, make([]byte, 32)); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, db, driver); err != nil {

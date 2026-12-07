@@ -13,19 +13,22 @@ import (
 
 func New(ready func(context.Context) bool, authService *auth.Service, parcelStore *parcels.Store) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", readOnly(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /healthz", readOnly(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}))
-	mux.HandleFunc("/readyz", readOnly(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /readyz", readOnly(func(w http.ResponseWriter, r *http.Request) {
 		if !ready(r.Context()) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	}))
-	mux.HandleFunc("/api/v1/version", readOnly(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/v1/version", readOnly(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": version.Version})
 	}))
+	for _, path := range []string{"/healthz", "/readyz", "/api/v1/version"} {
+		mux.HandleFunc(path, methodNotAllowed("GET, HEAD"))
+	}
 	registerAuth(mux, authService)
 	registerParcels(mux, authService, parcelStore)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -40,17 +43,25 @@ func New(ready func(context.Context) bool, authService *auth.Service, parcelStor
 
 func readOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			problem(w, http.StatusMethodNotAllowed)
-			return
+		if requireEmptyBody(w, r) {
+			next(w, r)
 		}
-		if hasBody(r) {
-			problem(w, http.StatusRequestEntityTooLarge)
-			return
-		}
-		next(w, r)
 	}
+}
+
+func methodNotAllowed(allow string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", allow)
+		problem(w, http.StatusMethodNotAllowed)
+	}
+}
+
+func requireEmptyBody(w http.ResponseWriter, r *http.Request) bool {
+	if hasBody(r) {
+		problem(w, http.StatusRequestEntityTooLarge)
+		return false
+	}
+	return true
 }
 
 func hasBody(r *http.Request) bool {

@@ -15,7 +15,6 @@ flowchart TD
     API --> Parcels[internal/parcels]
     Parcels --> DB
     Auth --> DB
-    Auth --> Seed[(Ed25519 seed file)]
     Contract[api/openapi.yaml] -. describes .-> API
     Server -->|serves injected handler| API
     Main --> Logger[JSON slog on stderr]
@@ -31,9 +30,7 @@ flowchart TD
     Validate -->|No| Fail[Log sanitized error and exit 1]
     Validate -->|Yes| Storage{Database connected and migrated?}
     Storage -->|No| Fail
-    Storage -->|Yes| Key{Signing key loaded?}
-    Key -->|No| Fail
-    Key -->|Yes| Bind{Listener opened?}
+    Storage -->|Yes| Bind{Listener opened?}
     Bind -->|No| Fail
     Bind -->|Yes| Serve[Serve HTTP and report ready]
     Serve --> Signal[Receive SIGINT or SIGTERM]
@@ -54,7 +51,7 @@ flowchart LR
     subgraph Docker[Docker Compose]
         Port --> App[ParcelVault on container port 8080]
         Probe[Container health check] -->|GET /readyz| App
-        App -->|SQLite WAL and signing seed| Volume[(parcelvault-data)]
+        App -->|SQLite WAL| Volume[(parcelvault-data)]
         App -->|stderr| Logs[Size-limited Docker logs]
     end
 ```
@@ -67,7 +64,6 @@ The proxy is optional infrastructure supplied by the operator. The application r
 erDiagram
     USERS ||--o{ SESSIONS : owns
     USERS ||--o{ PARCELS : owns
-    SESSIONS ||--o{ REFRESH_TOKENS : issues
     USERS {
         uuid id PK
         text username UK
@@ -77,13 +73,10 @@ erDiagram
     SESSIONS {
         uuid id PK
         uuid user_id FK
+        bytes token_hash UK
+        bigint last_used_at
         bigint expires_at
         bigint revoked_at
-    }
-    REFRESH_TOKENS {
-        text token_hash PK
-        uuid session_id FK
-        bigint used_at
     }
     AUTH_BOOTSTRAP {
         int id PK
@@ -96,12 +89,10 @@ erDiagram
         text status
         bigint created_at
         bigint updated_at
-        text create_key
-        text create_fingerprint
     }
 ```
 
-SQLite stores IDs and the user creation timestamp as text. PostgreSQL uses UUID and TIMESTAMPTZ. Session and refresh token timestamps are UTC Unix seconds. Parcel timestamps are UTC Unix microseconds. Goose tracks schema versions in its own table.
+SQLite stores IDs and the user creation timestamp as text. PostgreSQL uses UUID and TIMESTAMPTZ. Session and parcel timestamps are UTC Unix microseconds. Parcels are unique per account, courier and tracking number. Goose tracks schema versions in its own table.
 
 ## Authentication flow
 
@@ -115,19 +106,11 @@ sequenceDiagram
     O->>CLI: Enter username and password locally
     CLI->>D: Atomically claim bootstrap and create account
     C->>A: POST login with username and password
-    A->>D: Read password hash and create session
-    A-->>C: Access JWT and refresh token
-    C->>A: POST refresh with current token
-    A->>D: Lock session and inspect token digest
-    alt Token is active
-        A->>D: Consume token and store successor digest
-        A-->>C: Replacement token pair
-    else Token has been spent
-        A->>D: Revoke session
-        A-->>C: 401 Unauthorized
-    end
-    C->>A: POST logout with bearer JWT
-    A->>D: Revoke matching active session
+    A->>A: Check username rate limit and wait for a password slot
+    A->>D: Read password hash and store session token digest
+    A-->>C: Opaque bearer token
+    C->>A: POST logout with bearer token
+    A->>D: Revoke matching active session by token digest
     A-->>C: 204 No Content
 ```
 
@@ -139,10 +122,13 @@ sequenceDiagram
     participant API as Parcel API
     participant A as Auth service
     participant DB as Database
-    C->>API: Parcel request with bearer JWT
-    API->>A: Verify the access token
-    A->>DB: Check user and active session
+    C->>API: Parcel request with bearer token
+    API->>A: Hash the bearer token
+    A->>DB: Find active session by digest and check both expiry limits
     alt Active session
+        opt Last activity is at least one minute old
+            A->>DB: Record session activity
+        end
         A-->>API: Account UUID
         API->>DB: Read or change parcel using account UUID
         DB-->>API: Owner-scoped result

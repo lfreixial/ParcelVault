@@ -23,15 +23,11 @@ func TestAuthHTTP(t *testing.T) {
 	if err := database.Migrate(ctx, db, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
-	key, err := auth.LoadSigningKey(filepath.Join(dir, "auth.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	password := strings.Repeat("p", 20)
 	if err := auth.Bootstrap(ctx, db, "local-user", password); err != nil {
 		t.Fatal(err)
 	}
-	h := New(func(context.Context) bool { return true }, auth.New(db, key), nil)
+	h := New(func(context.Context) bool { return true }, auth.New(db), nil)
 	request := func(method, route, contentType, body, token string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/auth/"+route, strings.NewReader(body))
@@ -58,8 +54,10 @@ func TestAuthHTTP(t *testing.T) {
 		t.Fatal("missing POST Allow header")
 	}
 	request("POST", "login", "", login, "", 415)
-	request("POST", "login", jsonType, login+strings.Repeat(" ", maxAuthBody), "", 413)
+	request("POST", "login", jsonType, login+strings.Repeat(" ", maxJSONBody), "", 413)
 	request("POST", "login", jsonType, login+`{}`, "", 400)
+	request("POST", "login", jsonType, `{"Username":"local-user","password":"`+password+`"}`, "", 400)
+	request("POST", "login", jsonType, `null`, "", 400)
 	request("POST", "login", jsonType, `{"username":"local-user","password":null}`, "", 400)
 	w := request("POST", "login", jsonType, `{"username":"local-user","password":"private-marker"}`, "", 400)
 	if strings.Contains(w.Body.String(), "15 characters") {
@@ -71,25 +69,30 @@ func TestAuthHTTP(t *testing.T) {
 		t.Fatal("missing bearer challenge")
 	}
 	tokens := decodeTokens(t, request("POST", "login", jsonType, login, "", 200))
-	refresh := `{"refresh_token":"` + tokens.RefreshToken + `"}`
-	request("POST", "refresh", jsonType, `{"refresh_token":"private-marker"}`, "", 400)
-	rotated := decodeTokens(t, request("POST", "refresh", jsonType, refresh, "", 200))
-	if rotated.RefreshToken == tokens.RefreshToken {
-		t.Fatal("refresh token did not rotate")
-	}
-	request("POST", "logout", jsonType, `{}`, rotated.AccessToken, 413)
-	if w := request("POST", "logout", "", "", rotated.AccessToken, 204); w.Body.Len() != 0 {
+	request("POST", "refresh", jsonType, `{}`, "", 404)
+	request("POST", "logout", jsonType, `{}`, tokens.AccessToken, 413)
+	if w := request("POST", "logout", "", "", tokens.AccessToken, 204); w.Body.Len() != 0 {
 		t.Fatal("logout returned a body")
 	}
-	request("POST", "refresh", jsonType, `{"refresh_token":"`+rotated.RefreshToken+`"}`, "", 401)
-	request("POST", "logout", "", "", rotated.AccessToken, 401)
+	request("POST", "logout", "", "", tokens.AccessToken, 401)
+	for range 3 {
+		request("POST", "login", jsonType, `{"username":"local-user","password":"wrong-fixture-value"}`, "", 401)
+	}
+	w = request("POST", "login", jsonType, login, "", 429)
+	if w.Header().Get("Retry-After") != "6" {
+		t.Fatal("missing six-second retry interval")
+	}
 }
 
 func decodeTokens(t *testing.T, response *httptest.ResponseRecorder) auth.Tokens {
 	t.Helper()
 	var tokens auth.Tokens
+	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(response.Body.Bytes(), &tokens); err != nil || tokens.AccessToken == "" ||
-		tokens.RefreshToken == "" || tokens.TokenType != "Bearer" || tokens.ExpiresIn != 900 {
+		tokens.TokenType != "Bearer" || tokens.ExpiresIn != 30*24*60*60 {
+		t.Fatal("invalid token response")
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil || len(fields) != 3 {
 		t.Fatal("invalid token response")
 	}
 	return tokens
