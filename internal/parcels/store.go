@@ -12,10 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/lfreixial/ParcelVault/internal/database/sqlerr"
 	"github.com/lfreixial/ParcelVault/internal/ids"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 var (
@@ -181,12 +179,7 @@ func scanParcel(row interface{ Scan(...any) error }) (Parcel, error) {
 }
 
 func parcelError(err error) error {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "parcels_owner_courier_tracking_key" {
-		return ErrConflict
-	}
-	var lite *sqlite.Error
-	if errors.As(err, &lite) && lite.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+	if sqlerr.IsUniqueViolation(err, "parcels_owner_courier_tracking_key") {
 		return ErrConflict
 	}
 	return err

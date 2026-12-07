@@ -58,6 +58,7 @@ func TestAuthHTTP(t *testing.T) {
 	request("POST", "login", jsonType, login+`{}`, "", 400)
 	request("POST", "login", jsonType, `{"Username":"local-user","password":"`+password+`"}`, "", 400)
 	request("POST", "login", jsonType, `null`, "", 400)
+	request("POST", "login", jsonType, `{"username":"local-user","username":"local-user","password":"`+password+`"}`, "", 400)
 	request("POST", "login", jsonType, `{"username":"local-user","password":null}`, "", 400)
 	w := request("POST", "login", jsonType, `{"username":"local-user","password":"private-marker"}`, "", 400)
 	if strings.Contains(w.Body.String(), "15 characters") {

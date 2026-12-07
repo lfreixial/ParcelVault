@@ -5,6 +5,7 @@
 - Added authenticated create, list, read, edit and delete endpoints for manually entered parcels.
 - Added UUIDv7 parcel IDs, cursor pagination and conflict responses for duplicate courier and tracking numbers within one account.
 - Added SQLite and PostgreSQL migrations with ownership and session revocation tests.
+- Request bodies use case-sensitive member names and reject unknown or duplicate members. An explicit null is treated as an omitted member.
 
 ## 0.0.3 · Local authentication
 

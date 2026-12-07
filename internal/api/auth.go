@@ -36,7 +36,10 @@ func registerAuth(mux *http.ServeMux, service *auth.Service) {
 			problem(w, http.StatusInternalServerError)
 		}
 	})
-	mux.HandleFunc("POST /api/v1/auth/logout", readOnly(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		if !requireEmptyBody(w, r) {
+			return
+		}
 		token := bearerToken(r)
 		if token == "" {
 			bearerChallenge(w)
@@ -50,7 +53,7 @@ func registerAuth(mux *http.ServeMux, service *auth.Service) {
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
-	}))
+	})
 	mux.HandleFunc("/api/v1/auth/login", methodNotAllowed("POST"))
 	mux.HandleFunc("/api/v1/auth/logout", methodNotAllowed("POST"))
 }

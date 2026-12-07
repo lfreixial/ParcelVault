@@ -245,6 +245,7 @@ components:
       pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,127}$'
     ParcelInput:
       type: object
+      description: Member names are case-sensitive. The server treats an explicit null like an omitted member.
       additionalProperties: false
       minProperties: 1
       properties:
@@ -313,7 +314,7 @@ components:
               expires_in:
                 type: integer
                 const: 2592000
-                description: Absolute session lifetime in seconds at issuance.
+                description: Absolute session lifetime in seconds at issuance. The session also ends after seven days without an authenticated request, so clients must handle 401 before this time.
     InvalidRequest:
       description: The request contains malformed or invalid input.
       content:

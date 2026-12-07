@@ -119,7 +119,8 @@ func checkParcels(t *testing.T, db *sql.DB, driver string) {
 	var newest, updated parcels.Parcel
 	expect(request("POST", route, alice, `{"courier":"example","tracking_number":"SAMPLE2"}`), 201, &newest)
 	expect(request("PATCH", route+"/"+newest.ID, alice, `{"courier":"example","tracking_number":"SAMPLE1"}`), 409, nil)
-	expect(request("PATCH", route+"/"+newest.ID, alice, `{"courier":null,"tracking_number":"SAMPLE3"}`), 400, nil)
+	expect(request("PATCH", route+"/"+newest.ID, alice, `{"Courier":"other","tracking_number":"SAMPLE3"}`), 400, nil)
+	expect(request("PATCH", route+"/"+newest.ID, alice, `{"courier":null}`), 400, nil)
 	expect(request("GET", route+"/"+newest.ID, alice, ""), 200, &newest)
 	if newest.TrackingNumber != "SAMPLE2" {
 		t.Fatal("a rejected update changed the parcel")
