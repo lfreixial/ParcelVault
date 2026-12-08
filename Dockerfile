@@ -9,7 +9,7 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -buildvcs=false -o /out/parcelvault ./cmd/parcelvault
 
-FROM alpine:3@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 COPY --from=build /out/parcelvault /usr/local/bin/parcelvault
 RUN mkdir -p /var/lib/parcelvault && chown 65532:65532 /var/lib/parcelvault && chmod 700 /var/lib/parcelvault
 USER 65532:65532
