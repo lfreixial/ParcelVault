@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: ParcelVault API
-  version: 0.0.4
-  description: Process probes, local account authentication and owner-scoped parcel management.
+  version: 0.0.5
+  description: Process probes, local account authentication, owner-scoped parcel management and background refresh.
 security: []
 paths:
   /healthz:
@@ -65,7 +65,7 @@ paths:
                 type: object
                 required: [version]
                 properties:
-                  version: {type: string, examples: ['0.0.4']}
+                  version: {type: string, examples: ['0.0.5']}
         '413': {$ref: '#/components/responses/BodyRejected'}
     head:
       operationId: headVersion
@@ -226,6 +226,27 @@ paths:
         '404': {$ref: '#/components/responses/ParcelNotFound'}
         '413': {$ref: '#/components/responses/BodyRejected'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/parcels/{id}/refresh:
+    post:
+      operationId: queueParcelRefresh
+      description: Queue a background refresh for the signed-in account's parcel. A pending refresh absorbs repeated requests. Requests have no body.
+      security: [{accessToken: []}]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {$ref: '#/components/schemas/UUIDv7'}
+      responses:
+        '202': {description: The refresh is queued or already pending.}
+        '401': {$ref: '#/components/responses/BearerRequired'}
+        '404': {$ref: '#/components/responses/ParcelNotFound'}
+        '413': {$ref: '#/components/responses/BodyRejected'}
+        '422':
+          description: Tracking is unavailable for this courier.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '500': {$ref: '#/components/responses/InternalError'}
 components:
   securitySchemes:
     accessToken:
@@ -258,9 +279,15 @@ components:
         id: {$ref: '#/components/schemas/UUIDv7'}
         courier: {$ref: '#/components/schemas/Courier'}
         tracking_number: {$ref: '#/components/schemas/TrackingNumber'}
-        status: {type: string, const: unknown}
+        status:
+          type: string
+          enum: [unknown, label_created, in_transit, out_for_delivery, delivery_attempted, awaiting_collection, delayed, delivered, cancelled, returned]
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+        last_refreshed_at:
+          type: string
+          format: date-time
+          description: Last successful update of the cached tracking status for the current tracking details.
     OpaqueToken:
       type: string
       pattern: '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'

@@ -8,10 +8,11 @@ import (
 
 	"github.com/lfreixial/ParcelVault/internal/auth"
 	"github.com/lfreixial/ParcelVault/internal/parcels"
+	"github.com/lfreixial/ParcelVault/internal/scheduler"
 	"github.com/lfreixial/ParcelVault/internal/version"
 )
 
-func New(ready func(context.Context) bool, authService *auth.Service, parcelStore *parcels.Store) http.Handler {
+func New(ready func(context.Context) bool, authService *auth.Service, parcelStore *parcels.Store, refreshes *scheduler.Scheduler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", readOnly(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -31,6 +32,7 @@ func New(ready func(context.Context) bool, authService *auth.Service, parcelStor
 	}
 	registerAuth(mux, authService)
 	registerParcels(mux, authService, parcelStore)
+	registerRefresh(mux, authService, refreshes)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound)
 	})

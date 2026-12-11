@@ -18,6 +18,7 @@ import (
 	"github.com/lfreixial/ParcelVault/internal/config"
 	"github.com/lfreixial/ParcelVault/internal/database"
 	"github.com/lfreixial/ParcelVault/internal/parcels"
+	"github.com/lfreixial/ParcelVault/internal/scheduler"
 	"github.com/lfreixial/ParcelVault/internal/server"
 )
 
@@ -85,11 +86,26 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 	if err != nil {
 		return errors.New("cannot bind HTTP listener")
 	}
+	var provider scheduler.Provider
+	if cfg.EnableFakeCourier {
+		provider = scheduler.DemoProvider{}
+	}
+	refreshes := scheduler.New(db, provider, time.Now)
+	worker, cancelWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		refreshes.Run(worker, func() { logger.Warn("parcel refresh worker failed") })
+	}()
+	defer func() {
+		cancelWorker()
+		<-workerDone
+	}()
 	handler := api.New(func(request context.Context) bool {
 		probe, cancel := context.WithTimeout(request, time.Second)
 		defer cancel()
 		return ctx.Err() == nil && db.PingContext(probe) == nil
-	}, auth.New(db), parcels.New(db))
+	}, auth.New(db), parcels.New(db), refreshes)
 	return server.Run(ctx, ln, handler, cfg.ShutdownTimeout, logger)
 }
 

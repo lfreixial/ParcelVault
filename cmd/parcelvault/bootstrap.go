@@ -62,35 +62,59 @@ func readPassword(ctx context.Context, input *os.File, output io.Writer) (string
 		return string(line), nil
 	}
 
-	password, err := promptHidden(ctx, fd, output, fmt.Sprintf("Password (at least %d characters): ", auth.MinPasswordCharacters))
+	return readTerminalPassword(ctx, input, output)
+}
+
+func readTerminalPassword(ctx context.Context, input *os.File, output io.Writer) (password string, err error) {
+	fd := int(input.Fd())
+	// Disable echo before starting any goroutine or displaying the prompt, so
+	// cancellation cannot restore the terminal while a read is still setting it up.
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		return "", errors.New("cannot prepare terminal for password input")
+	}
+	defer func() {
+		if restoreErr := term.Restore(fd, state); restoreErr != nil && err == nil {
+			password, err = "", errors.New("cannot restore terminal")
+		}
+	}()
+	terminal := term.NewTerminal(passwordTerminal{input, output}, "")
+	prompt := func(message string) ([]byte, error) {
+		value, err := interruptible(ctx, func() ([]byte, error) {
+			value, err := terminal.ReadPassword(message)
+			return []byte(value), err
+		})
+		if err != nil {
+			fmt.Fprint(output, "\r\n")
+		}
+		return value, err
+	}
+	first, err := prompt(fmt.Sprintf("Password (at least %d characters): ", auth.MinPasswordCharacters))
 	if err != nil {
 		return "", readError(err, "cannot read password")
 	}
-	confirmation, err := promptHidden(ctx, fd, output, "Confirm password: ")
+	confirmation, err := prompt("Confirm password: ")
 	if err != nil {
 		return "", readError(err, "cannot read password confirmation")
 	}
-	if !bytes.Equal(password, confirmation) {
+	if !bytes.Equal(first, confirmation) {
 		return "", errors.New("passwords do not match")
 	}
-	return string(password), nil
+	return string(first), nil
 }
 
-// promptHidden reads a line without echo. The process catches SIGINT, so
-// term.ReadPassword would otherwise ignore Ctrl-C; on cancellation the
-// terminal state is restored before returning.
-func promptHidden(ctx context.Context, fd int, output io.Writer, prompt string) ([]byte, error) {
-	state, err := term.GetState(fd)
-	if err != nil {
-		return nil, err
+type passwordTerminal struct {
+	io.Reader
+	io.Writer
+}
+
+func (t passwordTerminal) Read(buf []byte) (int, error) {
+	n, err := t.Reader.Read(buf)
+	// In raw mode Ctrl-C arrives as input. Distinguish it from EOF.
+	if bytes.IndexByte(buf[:n], 0x03) >= 0 {
+		return 0, errInterrupted
 	}
-	fmt.Fprint(output, prompt)
-	value, err := interruptible(ctx, func() ([]byte, error) { return term.ReadPassword(fd) })
-	if errors.Is(err, errInterrupted) {
-		term.Restore(fd, state)
-	}
-	fmt.Fprintln(output)
-	return value, err
+	return n, err
 }
 
 // interruptible returns errInterrupted as soon as ctx is cancelled. The read

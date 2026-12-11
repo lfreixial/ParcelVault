@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.5 · Persistent parcel refresh
+
+- Added an owner-scoped manual refresh endpoint, a persistent job queue and an opt-in simulated courier.
+- Added lease recovery, retry delays, cached status updates and a persistent per-courier quota.
+- Added migration 00004 and refresh integration tests for SQLite, PostgreSQL and Docker Compose.
+- Added fake-clock tests for retry timing, lease recovery and quota persistence across database reopen, plus API tests for revoked sessions and ownership spoofing.
+- Fixed a bootstrap interruption race that could leave terminal echo disabled when pressing Ctrl-C.
+- Updated the build toolchain to Go 1.27.5 for standard-library security fixes.
+
 ## 0.0.4 · Parcel management
 
 - Added authenticated create, list, read, edit and delete endpoints for manually entered parcels.

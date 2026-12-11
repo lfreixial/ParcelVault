@@ -91,11 +91,35 @@ func checkMigrations(t *testing.T, db *sql.DB, driver string) {
 		VALUES ('019b76da-a800-7000-8000-000000000002', '019b76da-a800-7000-8000-000000000001', $1, 2000000000000000, 1999000000000000)`, make([]byte, 32)); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(ctx, db, driver); err != nil {
+	if _, err := p.UpTo(ctx, 3); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM parcels").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("upgrade did not create an empty parcels table: rows %d, error %v", count, err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO parcels (id, owner_id, courier, tracking_number, created_at, updated_at)
+		VALUES ('019b76da-a800-7000-8000-000000000003', '019b76da-a800-7000-8000-000000000001',
+			'fake', 'SAMPLE1', 2000000000000000, 2000000000000000)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db, driver); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM parcels WHERE last_refreshed_at IS NULL").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("scheduler migration did not preserve the existing parcel: rows %d, error %v", count, err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM refresh_jobs").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("scheduler migration did not create an empty queue: rows %d, error %v", count, err)
+	}
+	if _, err := p.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "SELECT parcel_id FROM refresh_jobs"); err == nil {
+		t.Fatal("refresh jobs table survived rollback")
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM parcels WHERE tracking_number = 'SAMPLE1'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("scheduler rollback did not preserve the existing parcel: rows %d, error %v", count, err)
 	}
 	if _, err := p.Down(ctx); err != nil {
 		t.Fatal(err)
@@ -124,7 +148,7 @@ func checkMigrations(t *testing.T, db *sql.DB, driver string) {
 	if err := Migrate(ctx, db, driver); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (4, TRUE)"); err != nil {
+	if _, err := db.ExecContext(ctx, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (5, TRUE)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, db, driver); err == nil {

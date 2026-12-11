@@ -14,10 +14,14 @@
 !internal/config/*.go
 !internal/database/
 !internal/database/*.go
+!internal/database/sqlerr/
+!internal/database/sqlerr/*.go
 !internal/ids/
 !internal/ids/*.go
 !internal/parcels/
 !internal/parcels/*.go
+!internal/scheduler/
+!internal/scheduler/*.go
 !migrations/
 !migrations/embed.go
 !migrations/postgres/
