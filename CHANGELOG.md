@@ -7,6 +7,7 @@
 - Added migration 00004 and refresh integration tests for SQLite, PostgreSQL and Docker Compose.
 - Added fake-clock tests for retry timing, lease recovery and quota persistence across database reopen, plus API tests for revoked sessions and ownership spoofing.
 - Fixed a bootstrap interruption race that could leave terminal echo disabled when pressing Ctrl-C.
+- Updated the build toolchain to Go 1.27.5 for standard-library security fixes.
 
 ## 0.0.4 · Parcel management
 
