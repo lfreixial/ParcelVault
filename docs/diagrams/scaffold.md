@@ -1,4 +1,4 @@
-# ParcelVault v0.0.4
+# ParcelVault v0.0.5
 
 ## Repository architecture
 
@@ -13,6 +13,10 @@ flowchart TD
     API --> Version[internal/version]
     API --> Auth
     API --> Parcels[internal/parcels]
+    Main --> Scheduler[internal/scheduler]
+    API -->|queues refreshes| Scheduler
+    Scheduler --> DB
+    Scheduler --> Demo[Opt-in demo courier]
     Parcels --> DB
     Auth --> DB
     Contract[api/openapi.yaml] -. describes .-> API
@@ -32,13 +36,18 @@ flowchart TD
     Storage -->|No| Fail
     Storage -->|Yes| Bind{Listener opened?}
     Bind -->|No| Fail
-    Bind -->|Yes| Serve[Serve HTTP and report ready]
+    Bind -->|Yes| Worker[Start refresh worker if demo courier is enabled]
+    Worker --> Serve[Serve HTTP and report ready]
     Serve --> Signal[Receive SIGINT or SIGTERM]
+    Signal --> Cancel[Cancel refresh worker context]
     Signal --> Drain[Mark unready, close listener and drain active requests]
     Drain --> Done{Finished before deadline?}
-    Done -->|Yes| Exit[Log completion and exit 0]
+    Done -->|Yes| Complete[Log HTTP shutdown completion]
     Done -->|No| Force[Cancel request contexts and close connections]
-    Force --> Fail
+    Complete --> Wait[Wait for worker exit and close database]
+    Force --> Wait
+    Cancel --> Wait
+    Wait --> Exit[Exit with the HTTP shutdown result]
 ```
 
 ## High-level deployment
@@ -64,6 +73,7 @@ The proxy is optional infrastructure supplied by the operator. The application r
 erDiagram
     USERS ||--o{ SESSIONS : owns
     USERS ||--o{ PARCELS : owns
+    PARCELS ||--o| REFRESH_JOBS : queues
     USERS {
         uuid id PK
         text username UK
@@ -89,10 +99,23 @@ erDiagram
         text status
         bigint created_at
         bigint updated_at
+        bigint last_refreshed_at
+    }
+    REFRESH_JOBS {
+        uuid parcel_id PK,FK
+        bigint due_at
+        int failures
+        uuid lease_token
+        bigint lease_until
+    }
+    COURIER_USAGE {
+        text courier PK
+        bigint window_start
+        int consumed
     }
 ```
 
-SQLite stores IDs and the user creation timestamp as text. PostgreSQL uses UUID and TIMESTAMPTZ. Session and parcel timestamps are UTC Unix microseconds. Parcels are unique per account, courier and tracking number. Goose tracks schema versions in its own table.
+SQLite stores IDs and the user creation timestamp as text. PostgreSQL uses UUID and TIMESTAMPTZ. Session, parcel and scheduler timestamps are UTC Unix microseconds. Parcels are unique per account, courier and tracking number. Goose tracks schema versions in its own table.
 
 ## Authentication flow
 
@@ -112,6 +135,45 @@ sequenceDiagram
     C->>A: POST logout with bearer token
     A->>D: Revoke matching active session by token digest
     A-->>C: 204 No Content
+```
+
+## Parcel refresh flow
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as Parcel API
+    participant D as Database
+    participant W as Refresh worker
+    participant P as Demo courier
+    C->>A: POST refresh with bearer token and empty body
+    A->>D: Validate session and resolve account
+    alt Active session and empty request body
+        A->>D: Check ownership and queue one job if the courier is enabled
+        alt Owned parcel and enabled courier
+            A-->>C: 202 Accepted
+        else Parcel missing or outside account
+            A-->>C: 404 Not Found
+        else Courier unavailable
+            A-->>C: 422 Unprocessable Content
+        end
+    else Invalid session or request body present
+        A-->>C: 401 for invalid session or 413 for request body
+    end
+    W->>D: Lease due job and reserve quota
+    alt Quota available
+        W->>P: Fetch simulated status
+        alt Refresh succeeds
+            W->>D: Update cached status and remove job under active lease
+        else Provider fails
+            W->>D: Schedule a retry under active lease and preserve cached status
+        end
+    else Quota depleted
+        W->>D: Move job to next quota window
+    end
+    C->>A: GET parcel with bearer token
+    A->>D: Read the cached parcel scoped to the authenticated account
+    A-->>C: Status and last successful refresh
 ```
 
 ## Parcel request flow

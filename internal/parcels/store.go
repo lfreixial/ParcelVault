@@ -26,12 +26,13 @@ var (
 )
 
 type Parcel struct {
-	ID             string    `json:"id"`
-	Courier        string    `json:"courier"`
-	TrackingNumber string    `json:"tracking_number"`
-	Status         string    `json:"status"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID              string     `json:"id"`
+	Courier         string     `json:"courier"`
+	TrackingNumber  string     `json:"tracking_number"`
+	Status          string     `json:"status"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	LastRefreshedAt *time.Time `json:"last_refreshed_at,omitempty"`
 }
 
 type Changes struct {
@@ -51,7 +52,7 @@ func New(db *sql.DB) *Store {
 	return &Store{db: db}
 }
 
-const columns = "id, courier, tracking_number, status, created_at, updated_at"
+const columns = "id, courier, tracking_number, status, created_at, updated_at, last_refreshed_at"
 
 func (s *Store) Create(ctx context.Context, owner, courier, tracking string) (Parcel, error) {
 	if !validChanges(Changes{&courier, &tracking}) {
@@ -119,11 +120,31 @@ func (s *Store) Update(ctx context.Context, owner, id string, changes Changes) (
 	if !validChanges(changes) {
 		return Parcel{}, ErrInvalid
 	}
-	return scanParcel(s.db.QueryRowContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Parcel{}, err
+	}
+	defer tx.Rollback()
+	p, err := scanParcel(tx.QueryRowContext(ctx, `
 		UPDATE parcels SET courier = COALESCE($1, courier), tracking_number = COALESCE($2, tracking_number),
+			status = 'unknown', last_refreshed_at = NULL,
 			updated_at = CASE WHEN updated_at < $3 THEN $3 ELSE updated_at END
 		WHERE owner_id = $4 AND id = $5
+		  AND (courier <> COALESCE($1, courier) OR tracking_number <> COALESCE($2, tracking_number))
 		RETURNING `+columns, changes.Courier, changes.TrackingNumber, time.Now().UnixMicro(), owner, id))
+	if errors.Is(err, ErrNotFound) {
+		return scanParcel(tx.QueryRowContext(ctx, "SELECT "+columns+" FROM parcels WHERE owner_id = $1 AND id = $2", owner, id))
+	}
+	if err != nil {
+		return Parcel{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_jobs WHERE parcel_id = $1", id); err != nil {
+		return Parcel{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Parcel{}, err
+	}
+	return p, nil
 }
 
 func (s *Store) Delete(ctx context.Context, owner, id string) error {
@@ -166,7 +187,8 @@ func decodeCursor(cursor string) (int64, string, error) {
 func scanParcel(row interface{ Scan(...any) error }) (Parcel, error) {
 	var p Parcel
 	var created, updated int64
-	err := row.Scan(&p.ID, &p.Courier, &p.TrackingNumber, &p.Status, &created, &updated)
+	var lastRefreshed sql.NullInt64
+	err := row.Scan(&p.ID, &p.Courier, &p.TrackingNumber, &p.Status, &created, &updated, &lastRefreshed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Parcel{}, ErrNotFound
 	}
@@ -175,6 +197,10 @@ func scanParcel(row interface{ Scan(...any) error }) (Parcel, error) {
 	}
 	p.CreatedAt = time.UnixMicro(created).UTC()
 	p.UpdatedAt = time.UnixMicro(updated).UTC()
+	if lastRefreshed.Valid {
+		refreshed := time.UnixMicro(lastRefreshed.Int64).UTC()
+		p.LastRefreshedAt = &refreshed
+	}
 	return p, nil
 }
 

@@ -27,7 +27,7 @@ func TestAuthHTTP(t *testing.T) {
 	if err := auth.Bootstrap(ctx, db, "local-user", password); err != nil {
 		t.Fatal(err)
 	}
-	h := New(func(context.Context) bool { return true }, auth.New(db), nil)
+	h := New(func(context.Context) bool { return true }, auth.New(db), nil, nil)
 	request := func(method, route, contentType, body, token string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/auth/"+route, strings.NewReader(body))

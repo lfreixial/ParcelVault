@@ -3,5 +3,6 @@
   "log_level": "info",
   "shutdown_timeout": "10s",
   "database_driver": "sqlite",
-  "sqlite_path": "data/parcelvault.db"
+  "sqlite_path": "data/parcelvault.db",
+  "enable_fake_courier": "false"
 }

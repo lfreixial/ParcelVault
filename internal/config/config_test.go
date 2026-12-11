@@ -11,7 +11,7 @@ import (
 
 func cleanEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"CONFIG_FILE", "LISTEN_ADDR", "LOG_LEVEL", "SHUTDOWN_TIMEOUT", "DATABASE_DRIVER", "SQLITE_PATH", "POSTGRES_DSN"} {
+	for _, key := range []string{"CONFIG_FILE", "LISTEN_ADDR", "LOG_LEVEL", "SHUTDOWN_TIMEOUT", "DATABASE_DRIVER", "SQLITE_PATH", "POSTGRES_DSN", "ENABLE_FAKE_COURIER"} {
 		name := "PARCELVAULT_" + key
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
@@ -41,10 +41,11 @@ func TestLoadPrecedence(t *testing.T) {
 	configFile(t, `{"listen_addr":"[::1]:9090","log_level":"debug","shutdown_timeout":"2s","database_driver":"postgres","postgres_dsn":"file-source"}`)
 	t.Setenv("PARCELVAULT_LOG_LEVEL", "WARN")
 	t.Setenv("PARCELVAULT_POSTGRES_DSN", "test-source")
+	t.Setenv("PARCELVAULT_ENABLE_FAKE_COURIER", "true")
 	cfg, err = Load()
 	if err != nil || cfg != (Config{
 		ListenAddr: "[::1]:9090", LogLevel: slog.LevelWarn, ShutdownTimeout: 2 * time.Second,
-		DatabaseDriver: "postgres", DatabaseSource: "test-source",
+		DatabaseDriver: "postgres", DatabaseSource: "test-source", EnableFakeCourier: true,
 	}) {
 		t.Fatalf("wrong effective settings, error %v", err)
 	}
@@ -60,6 +61,7 @@ func TestInvalidConfig(t *testing.T) {
 		`{"database_driver":"private-marker"}`, `{"database_driver":"postgres"}`, `{"sqlite_path":" "}`,
 		`{"shutdown_timeout":"0s"}`, `{"shutdown_timeout":"31s"}`,
 		`{"shutdown_timeout":"private-marker"}`, strings.Repeat(" ", maxFileSize) + "{}",
+		`{"enable_fake_courier":"private-marker"}`, `{"enable_fake_courier":true}`,
 	} {
 		configFile(t, content)
 		assertInvalid(t)

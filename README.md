@@ -1,6 +1,6 @@
 # ParcelVault
 
-ParcelVault is a self-hosted parcel and shopping order service. Version 0.0.4 provides local accounts and an API for managing your parcels. SQLite works out of the box. Operators can also connect an existing PostgreSQL database.
+ParcelVault is a self-hosted parcel and shopping order service. Version 0.0.5 adds a persistent background refresh queue and an optional demo courier. SQLite works out of the box. Operators can also connect an existing PostgreSQL database.
 
 ## Run locally
 
@@ -23,7 +23,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 | --- | --- | --- |
 | `/healthz` | `{"status":"ok"}` | The process can answer an HTTP request. |
 | `/readyz` | `{"status":"ready"}` | The server is accepting work and its database responds within one second. A failed probe or shutdown returns 503 and `{"status":"unavailable"}`. |
-| `/api/v1/version` | `{"version":"0.0.4"}` | Application release version. |
+| `/api/v1/version` | `{"version":"0.0.5"}` | Application release version. |
 
 Each route also accepts HEAD. The API contract describes the response types and errors. [OpenAPI](api/openapi.yaml)
 
@@ -77,8 +77,9 @@ Send the signed-in session's access token as a bearer token with each request.
 | `GET /api/v1/parcels/{id}` | Read one parcel. |
 | `PATCH /api/v1/parcels/{id}` | Update the courier, the tracking number or both. |
 | `DELETE /api/v1/parcels/{id}` | Delete one parcel. |
+| `POST /api/v1/parcels/{id}/refresh` | Queue a background refresh. The response is `202 Accepted` if the job is new or already pending. |
 
-Use a lowercase courier code such as `royal_mail` and a tracking number of up to 128 ASCII letters, digits or hyphens, starting with a letter or digit. Both values are entered manually. Parcel status starts at `unknown` and reads reflect the stored record. A courier and tracking number can appear only once per account. A duplicate create or edit returns `409 Conflict`. [OpenAPI](api/openapi.yaml)
+Use a lowercase courier code such as `royal_mail` and a tracking number of up to 128 ASCII letters, digits or hyphens, starting with a letter or digit. Both values are entered manually. Parcel status starts at `unknown`. A successful refresh records `last_refreshed_at`. Changing the courier or tracking number resets the cached status and cancels pending refreshes for the previous details. A courier and tracking number can appear only once per account. A duplicate create or edit returns `409 Conflict`. [OpenAPI](api/openapi.yaml)
 
 After login, run this in the terminal that holds the `tokens` variable to create and list a sample parcel. Choose a different tracking number to create another sample.
 
@@ -98,6 +99,37 @@ printf 'Authorization: Bearer %s\n' "$(printf '%s' "$tokens" | jq -r '.access_to
 unset tokens
 ```
 
+## Try background refresh
+
+After bootstrapping an account, start the service with the demo courier enabled.
+
+```sh
+PARCELVAULT_ENABLE_FAKE_COURIER=true ./bin/parcelvault
+```
+
+Sign in and run the following commands from the terminal holding the `tokens` variable. If `DEMO123` is already in your list, use its ID or choose a new tracking number.
+
+```sh
+parcel_id=$(printf 'Authorization: Bearer %s\n' "$(printf '%s' "$tokens" | jq -r '.access_token')" |
+  curl -fsS -H @- -H 'Content-Type: application/json' \
+    --data '{"courier":"fake","tracking_number":"DEMO123"}' http://127.0.0.1:8080/api/v1/parcels |
+  jq -er '.id')
+printf 'Authorization: Bearer %s\n' "$(printf '%s' "$tokens" | jq -r '.access_token')" |
+  curl -fsS -X POST -H @- -o /dev/null -w 'HTTP %{http_code}\n' \
+    "http://127.0.0.1:8080/api/v1/parcels/$parcel_id/refresh"
+```
+
+Read the parcel after the worker runs. The demo courier stores `in_transit` and a successful refresh timestamp.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(printf '%s' "$tokens" | jq -r '.access_token')" |
+  curl -fsS -H @- "http://127.0.0.1:8080/api/v1/parcels/$parcel_id" | jq .
+```
+
+Send an empty request body. The server uses the account associated with the bearer token. A missing or revoked session returns `401`, a parcel outside the account returns `404`, and a request with a body returns `413`. Refresh requests for an unavailable courier return `422`.
+
+The worker polls the queue once per second, retries failures with backoff and allows up to ten attempts per UTC minute for the demo courier. Phase 3 ships with simulated tracking data. Real courier support follows in Phase 4.
+
 ## Configuration
 
 The standalone process reads built-in defaults, then the JSON file named by `PARCELVAULT_CONFIG_FILE`, then per-setting environment overrides. A file is optional. Use a single JSON object up to 64 KiB with string values and the exact keys below. Unknown file keys, unreadable files and invalid effective values cause startup to exit with status 1 before binding a port.
@@ -110,6 +142,7 @@ The standalone process reads built-in defaults, then the JSON file named by `PAR
 | `database_driver` | `PARCELVAULT_DATABASE_DRIVER` | `sqlite` | `sqlite` or `postgres`. |
 | `sqlite_path` | `PARCELVAULT_SQLITE_PATH` | `data/parcelvault.db` | Local file path. Relative paths resolve from the working directory. |
 | `postgres_dsn` | `PARCELVAULT_POSTGRES_DSN` | Empty | Required when using PostgreSQL. Supply the connection string through a protected file or the process environment. |
+| `enable_fake_courier` | `PARCELVAULT_ENABLE_FAKE_COURIER` | `false` | `true` or `false` (lowercase). Set to `true` to enable the demo courier and its refresh worker. |
 
 ```sh
 cp config.example.json config.json
@@ -121,7 +154,7 @@ The image sets `PARCELVAULT_LISTEN_ADDR=0.0.0.0:8080` inside the container. Comp
 
 ## Storage and upgrades
 
-Before binding HTTP, the service connects to its database and applies pending embedded migrations with a 30-second startup deadline. Upgrading from 0.0.2 preserves the users table and adds opaque sessions and parcels.
+Before binding HTTP, the service connects to its database and applies pending embedded migrations with a 30-second startup deadline. Upgrading from 0.0.4 preserves accounts, sessions and parcels while adding the refresh queue and quota state. Upgrading from 0.0.2 also adds opaque sessions and parcels.
 
 The formats of migrations 00002 and 00003 changed before release. For local testing with an earlier unreleased build's database, point this build to a fresh database and bootstrap an account there. Keep the earlier database if you need its data.
 
@@ -138,6 +171,7 @@ For PostgreSQL, create a database and give the service role permission to create
 | `internal/api/`, `internal/version/` | Serve the public contract and identify the application release. |
 | `internal/auth/` | Bootstrap the local account, verify passwords, issue tokens and manage sessions. |
 | `internal/parcels/` | Store, list and update parcel records scoped to their owner. |
+| `internal/scheduler/` | Queue parcel refreshes, lease work and enforce the demo courier quota. |
 | `api/`, `docs/` | OpenAPI, architecture decisions and diagrams. |
 | `internal/database/`, `migrations/` | Database connections and embedded SQLite and PostgreSQL schema migrations. |
 | `queries/`, remaining domain folders, `web/`, `clients/`, `integrations/` | Reserved locations for later milestones. |

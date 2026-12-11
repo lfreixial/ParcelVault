@@ -13,23 +13,25 @@ import (
 )
 
 type Config struct {
-	ListenAddr      string
-	LogLevel        slog.Level
-	ShutdownTimeout time.Duration
-	DatabaseDriver  string
-	DatabaseSource  string
+	ListenAddr        string
+	LogLevel          slog.Level
+	ShutdownTimeout   time.Duration
+	DatabaseDriver    string
+	DatabaseSource    string
+	EnableFakeCourier bool
 }
 
 const maxFileSize = 64 << 10
 
 func Load() (Config, error) {
 	values := map[string]string{
-		"listen_addr":      "127.0.0.1:8080",
-		"log_level":        "info",
-		"shutdown_timeout": "10s",
-		"database_driver":  "sqlite",
-		"sqlite_path":      "data/parcelvault.db",
-		"postgres_dsn":     "",
+		"listen_addr":         "127.0.0.1:8080",
+		"log_level":           "info",
+		"shutdown_timeout":    "10s",
+		"database_driver":     "sqlite",
+		"sqlite_path":         "data/parcelvault.db",
+		"postgres_dsn":        "",
+		"enable_fake_courier": "false",
 	}
 	if path, ok := os.LookupEnv("PARCELVAULT_CONFIG_FILE"); ok {
 		if err := readFile(path, values); err != nil {
@@ -79,9 +81,13 @@ func Load() (Config, error) {
 	default:
 		return Config{}, errors.New("database_driver must be sqlite or postgres")
 	}
+	enableFake := values["enable_fake_courier"]
+	if enableFake != "false" && enableFake != "true" {
+		return Config{}, errors.New("enable_fake_courier must be true or false")
+	}
 	return Config{
 		ListenAddr: addr.String(), LogLevel: level, ShutdownTimeout: timeout,
-		DatabaseDriver: driver, DatabaseSource: source,
+		DatabaseDriver: driver, DatabaseSource: source, EnableFakeCourier: enableFake == "true",
 	}, nil
 }
 

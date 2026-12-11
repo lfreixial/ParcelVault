@@ -16,9 +16,26 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestBootstrapPromptCtrlC runs bootstrap on a pseudo-terminal, presses Ctrl-C
-// at the hidden prompt and checks that the command exits with echo restored.
-func TestBootstrapPromptCtrlC(t *testing.T) {
+func TestBootstrapTerminal(t *testing.T) {
+	const password = "terminal-fixture-password"
+	for _, tc := range []struct {
+		name       string
+		confirm    bool
+		lastInput  string
+		expectExit int
+	}{
+		{"interrupt password", false, "\x03", 130},
+		{"interrupt confirmation", true, "\x03", 130},
+		{"confirm password", true, password + "\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkBootstrapTerminal(t, password, tc.confirm, tc.lastInput, tc.expectExit)
+		})
+	}
+}
+
+func checkBootstrapTerminal(t *testing.T, password string, confirm bool, lastInput string, expectExit int) {
+	t.Helper()
 	master, slave := openPTY(t)
 	cmd := exec.Command(os.Args[0], "bootstrap", "local-user")
 	isolateConfig(t)
@@ -30,29 +47,36 @@ func TestBootstrapPromptCtrlC(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-
-	output := readUntil(t, master, []byte("Password (at least 15 characters): "))
-	if _, err := master.Write([]byte{0x03}); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { cmd.Process.Kill() })
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+
+	readUntil(t, master, []byte("Password (at least 15 characters): "))
+	if confirm {
+		if _, err := master.WriteString(password + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		if output := readUntil(t, master, []byte("Confirm password: ")); bytes.Contains(output, []byte(password)) {
+			t.Fatal("terminal echoed the password")
+		}
+	}
+	if _, err := master.WriteString(lastInput); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case err := <-exited:
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 130 {
-			t.Fatalf("Ctrl-C exited with %v, want status 130", err)
+		if cmd.ProcessState.ExitCode() != expectExit {
+			t.Fatalf("bootstrap exited with %v, want status %d", err, expectExit)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatalf("bootstrap ignored Ctrl-C at the password prompt; output so far %q", output)
+		t.Fatal("bootstrap did not exit after terminal input")
 	}
 	termios, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if termios.Lflag&unix.ECHO == 0 {
-		t.Fatal("terminal echo was left disabled after Ctrl-C")
+		t.Fatal("terminal echo was left disabled")
 	}
 }
 

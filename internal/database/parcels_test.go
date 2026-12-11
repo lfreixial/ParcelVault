@@ -49,7 +49,7 @@ func checkParcels(t *testing.T, db *sql.DB, driver string) {
 		return tokens.AccessToken
 	}
 	alice, bob := login("parcel-owner"), login("other-owner")
-	handler := api.New(func(context.Context) bool { return true }, authService, parcels.New(db))
+	handler := api.New(func(context.Context) bool { return true }, authService, parcels.New(db), nil)
 	const route = "/api/v1/parcels"
 	request := func(method, path, token, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
